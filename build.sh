@@ -69,7 +69,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>Clauds</string>
   <key>CFBundleDisplayName</key><string>Clauds</string>
-  <key>CFBundleIdentifier</key><string>io.github.codefi.clauds</string>
+  <key>CFBundleIdentifier</key><string>com.acompahealth.clauds</string>
   <key>CFBundleExecutable</key><string>Clauds</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   $ICON_NAME_KEY
