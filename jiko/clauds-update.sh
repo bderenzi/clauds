@@ -41,7 +41,7 @@ STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STATUS_WRITTEN=0
 log() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
 
-app_field() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+app_field() { [ -f "$1/Contents/Info.plist" ] && /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
 
 # write_status <exit code> <message>: jiko.job-status/v1. On success snapshot_time = now (the dash's
 # freshness rule). On failure there is no snapshot_time, so the dash shows it down (red).
