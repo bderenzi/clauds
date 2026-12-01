@@ -42,6 +42,8 @@ targets:
         PRODUCT_NAME: Clauds Local
         PRODUCT_BUNDLE_IDENTIFIER: com.acompahealth.clauds
         GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: $(PROJECT_DIR)/Info.plist   # written by xcodegen from `info:` below
+        CODE_SIGN_ENTITLEMENTS: $(SRCROOT)/../../acompa/Clauds.acompa.entitlements
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
     info:
       path: ../build/acompa/Info.plist
