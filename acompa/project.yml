@@ -1,0 +1,61 @@
+# Acompa build of Clauds: "Clauds Local" (com.acompahealth.clauds), the `acompa` branch of bderenzi/clauds.
+# Never send this file upstream.
+#
+# Upstream builds with `swift build` and an ad-hoc signature (build.sh). Our build is an Xcode app target over the
+# same sources, so Xcode can sign it with the Acompa team's cloud-managed Developer ID and notarize it (the Kettle
+# recipe, see scripts/acompa-release.sh). scripts/acompa-release.sh renders the icons first (build/icons) and
+# generates the project into build/acompa; do not run xcodegen by hand.
+name: ClaudsLocal
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_IDENTITY: Apple Development
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: HUYCRD9366
+    MARKETING_VERSION: "0.0.0"      # acompa-release.sh passes VERSION
+    CURRENT_PROJECT_VERSION: "0"    # and <VERSION>.<UTC yyyymmddHHMM>
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.10.1"          # same as upstream's Package.resolved
+targets:
+  Clauds:
+    type: application
+    platform: macOS
+    sources:
+      - path: ../Sources/Clauds
+      # Rendered by `Clauds --render-icons` (acompa-release.sh), as in build.sh.
+      - path: ../build/icons/compiled/Assets.car
+        buildPhase: resources
+      - path: ../build/icons/AppIcon.icns
+        buildPhase: resources
+    dependencies:
+      - package: Sparkle
+    settings:
+      base:
+        PRODUCT_NAME: Clauds Local
+        PRODUCT_BUNDLE_IDENTIFIER: com.acompahealth.clauds
+        GENERATE_INFOPLIST_FILE: NO
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+    info:
+      path: ../build/acompa/Info.plist
+      properties:
+        CFBundleName: Clauds Local
+        CFBundleDisplayName: Clauds Local
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleIconFile: AppIcon
+        CFBundleIconName: AppIcon
+        NSHumanReadableCopyright: "© 2026 Razvan Tanase. MIT License."
+        LSMinimumSystemVersion: "14.0"
+        LSUIElement: true
+        NSHighResolutionCapable: true
