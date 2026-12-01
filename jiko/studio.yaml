@@ -1,0 +1,8 @@
+# Daily on jiko: keep Clauds Local current with upstream Clauds releases (see clauds-update.sh).
+# Deploy from the acompa branch:
+#   studioctl deploy ~/src/personal/clauds/jiko --ref acompa
+# Status for the dash: ~/studio/status/clauds-update.json (jiko.job-status/v1).
+# 04:45 local, after voiceink-update (04:00) and renew (04:30).
+name: clauds-update
+run: ./clauds-update.sh
+schedule: "45 4 * * *"
