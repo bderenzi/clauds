@@ -59,3 +59,7 @@ targets:
         LSMinimumSystemVersion: "14.0"
         LSUIElement: true
         NSHighResolutionCapable: true
+        # Sparkle updates only from jiko's apps service, signed with our EdDSA key (login keychain account
+        # clauds-local; acompa-release.sh). Never upstream's feed or key: those would replace this app.
+        SUFeedURL: https://apps.sawfish-sun.ts.net/clauds/appcast.xml
+        SUPublicEDKey: e6o7t4F64G4136HaN5cToUSSGXYaIDVBo7iXY5MDSb8=
