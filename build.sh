@@ -20,8 +20,8 @@ done
 VERSION="$(cat VERSION)"
 # Self-update: where the app looks for new versions, and the public key that checks their signature.
 # The matching secret key is only in the maintainer's Keychain (see docs/RELEASING.md).
-FEED_URL="https://raw.githubusercontent.com/codeFi/clauds/main/appcast.xml"
-PUBLIC_KEY="MI6m/Me8ipPtzcbsuzr0vRqWoB7EXmAMNCa/4T9oaqs="
+FEED_URL="https://apps.sawfish-sun.ts.net/clauds/appcast.xml"
+PUBLIC_KEY="e6o7t4F64G4136HaN5cToUSSGXYaIDVBo7iXY5MDSb8="
 BUILD_ARGS=(-c release)
 if (( UNIVERSAL )); then BUILD_ARGS+=(--arch arm64 --arch x86_64); fi
 swift build "${BUILD_ARGS[@]}"

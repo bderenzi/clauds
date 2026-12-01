@@ -29,7 +29,7 @@ final class Updates: NSObject, ObservableObject {
         guard controller == nil,
               Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil,
               Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil else { return }
-        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
+        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
         self.controller = controller
         isAvailable = true
         checksAutomatically = controller.updater.automaticallyChecksForUpdates
