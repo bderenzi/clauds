@@ -11,8 +11,8 @@
 #   - with its cwd in the pass directory, the worktree added with --add-dir, so no project settings, hooks,
 #     CLAUDE.md or .mcp.json from the (upstream-controlled) worktree load; and --restricted, so user and
 #     project settings files are ignored as well;
-#   - under sandbox-exec: file writes only to the exact conflicted files (plus the editor's `<file>.<x>` temp
-#     sibling) and the pass directory; HOME, XDG dirs, TMPDIR and CLAUDE_CONFIG_DIR all point inside the pass
+#   - under sandbox-exec: file writes only to the exact conflicted files (plus the Edit tool's
+#     `<file>.tmp.<pid>.<hex>` temp sibling, which must not exist beforehand) and the pass directory; HOME, XDG dirs, TMPDIR and CLAUDE_CONFIG_DIR all point inside the pass
 #     directory, so nothing else on the machine (no caches, no build dirs, no Claude config) is writable;
 #   - only with the bot's long-lived token (AR_TOKEN_FILE, default ~/.config/studio/agent-claude/oauth-token,
 #     made with `claude setup-token`), in a throwaway config dir per pass. Without the token there is no agent
@@ -170,7 +170,7 @@ End with a short summary for Brian: each file, what conflicted, and how you reso
     local allow="" ew
     for f in "${files[@]}"; do
         ew="$(ar_sbx_re "$AR_WT/$f")"
-        allow="$allow (literal \"$AR_WT/$f\") (regex #\"^$ew\\.[^/]*\$\")"
+        allow="$allow (literal \"$AR_WT/$f\") (regex #\"^$ew\\.tmp\\.[0-9]+\\.[0-9a-f]+\$\")"
     done
     cat >"$ctx/sandbox.sb" <<SB
 (version 1)
@@ -182,8 +182,12 @@ SB
     local edits=() 
     for f in "${files[@]}"; do edits+=("Edit(/$AR_WT/$f)"); done
     ut0="$(ar_untracked)"
-    local claude; claude="$(command -v claude)"
-    touch "$ctx/started"; sleep 1
+    local claude t0; claude="$(command -v claude)"
+    # Claude's Edit writes <file>.tmp.<pid>.<hex> and renames it; none may exist before the agent starts.
+    for f in "${files[@]}"; do
+        if ls "$AR_WT/$f".tmp.* >/dev/null 2>&1; then AR_WHY="a leftover $f.tmp.* file exists in the worktree"; return 1; fi
+    done
+    t0="$(date +%s)"; sleep 1   # the start time stays in this shell, out of the agent's reach
     model="${AR_MODEL:-opus}"
     out="$ctx/transcript.jsonl"
     log "conflict pass $AR_PASSES at $stopped (${files[*]}); agent $model (bot), transcript $out"
@@ -211,7 +215,7 @@ SB
     [ "$(ar_fingerprint)" = "$fp0" ] || { AR_WHY="git metadata (.git, config, hooks, .gitattributes) changed during the agent pass; not touching the worktree again (quarantined)"; AR_QUARANTINE=1; return 1; }
     [ "$(ar_untracked)" = "$ut0" ] || { AR_WHY="the agent created files"; return 1; }
     # Anything in the worktree written during the pass (build dirs and ignored files included), bar the conflicted files.
-    extra="$(comm -23 <(find "$AR_WT" -path "$AR_WT/.git" -prune -o ! -type d -newer "$ctx/started" -print 2>/dev/null | sed "s|^$AR_WT/||" | sort -u) \
+    extra="$(comm -23 <(find "$AR_WT" -path "$AR_WT/.git" -prune -o ! -type d -newermt "@$t0" -print 2>/dev/null | sed "s|^$AR_WT/||" | sort -u) \
         <(printf '%s\n' "${files[@]}" | sort -u) | head -n 5 | tr '\n' ' ')"
     [ -z "$extra" ] || { AR_WHY="files written during the agent pass that were not in conflict: $extra"; return 1; }
     changed="$(ar_git diff --name-only 2>/dev/null)"
