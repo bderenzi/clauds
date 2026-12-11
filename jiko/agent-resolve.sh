@@ -215,8 +215,16 @@ SB
     [ "$(ar_fingerprint)" = "$fp0" ] || { AR_WHY="git metadata (.git, config, hooks, .gitattributes) changed during the agent pass; not touching the worktree again (quarantined)"; AR_QUARANTINE=1; return 1; }
     [ "$(ar_untracked)" = "$ut0" ] || { AR_WHY="the agent created files"; return 1; }
     # Anything in the worktree written during the pass (build dirs and ignored files included), bar the conflicted files.
-    extra="$(comm -23 <(find "$AR_WT" -path "$AR_WT/.git" -prune -o ! -type d -newermt "@$t0" -print 2>/dev/null | sed "s|^$AR_WT/||" | sort -u) \
+    # /usr/bin/find (BSD) does not take "@epoch"; give it a local date-time. Fail closed if find fails.
+    local written
+    written="$ctx/written.$$"
+    if ! /usr/bin/find "$AR_WT" -path "$AR_WT/.git" -prune -o ! -type d \
+            -newermt "$(date -r "$t0" '+%Y-%m-%d %H:%M:%S')" -print >"$written" 2>"$written.err"; then
+        AR_WHY="could not scan the worktree for files written during the agent pass: $(head -c 300 "$written.err")"; return 1
+    fi
+    extra="$(comm -23 <(sed "s|^$AR_WT/||" "$written" | sort -u) \
         <(printf '%s\n' "${files[@]}" | sort -u) | head -n 5 | tr '\n' ' ')"
+    rm -f "$written" "$written.err"
     [ -z "$extra" ] || { AR_WHY="files written during the agent pass that were not in conflict: $extra"; return 1; }
     changed="$(ar_git diff --name-only 2>/dev/null)"
     extra="$(comm -23 <(printf '%s\n' "$changed" | sed '/^$/d' | sort -u) <(printf '%s\n' "${files[@]}" | sort -u) | tr '\n' ' ')"
