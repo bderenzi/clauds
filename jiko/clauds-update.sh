@@ -8,16 +8,18 @@
 #  3. Otherwise, in its own worktree, it rebases `acompa` onto the tag, builds with scripts/acompa-release.sh
 #     --publish (Developer ID, notarized, stapled, Sparkle appcast on svc:apps, so other Macs update themselves)
 #     and pushes `acompa` to origin (bderenzi/clauds) with --force-with-lease.
-#     When the rebase stops on conflicts, a headless Claude Code agent (`claude -p`, owner's login in
-#     ~/.claude-personal-dimagi, --restricted: file tools inside the worktree, Bash only for read-only git,
-#     git add/rm, checkout --ours/--theirs, rebase --continue, and `swift build`) finishes it, at most once per
-#     upstream tag (state.json agent_tag), within CLAUDS_AGENT_TIMEOUT (3600 s); transcript in
-#     ~/studio/data/clauds-update/agent/. The script then checks the result itself: rebase finished, clean
-#     tree, the tag is an ancestor, the same commit subjects in the same order, no conflict markers added, no
-#     file changed against the tag that our commits do not touch, and our signing/release tooling (jiko/,
-#     acompa/, scripts/acompa-release.sh, release/ExportOptions.acompa.plist) byte-identical to acompa's. Only
-#     then does it build, push and install, and it sends one kwetu-notify (tag, files resolved). If the agent
-#     or a check fails: the rebase is aborted, nothing is installed, red status plus one notice with the
+#     When the rebase stops on conflicts, a headless Claude Code agent resolves them through jiko/agent-resolve.sh
+#     (shared with sure-update and voiceink-update; read its header): the agent runs no commands, only edits the
+#     conflicted files from context the script writes for each pass, sandboxed (sandbox-exec), --restricted, from
+#     outside the worktree, as the bot login when ~/.config/studio/agent-claude/oauth-token exists. The script runs
+#     every git command (hooks, fsmonitor, external diff off), checks each pass, and at most once per upstream tag
+#     (state.json agent_tag), within CLAUDS_AGENT_TIMEOUT (3600 s). Afterwards it checks the result itself:
+#     rebase finished, clean tree, the tag is an ancestor, the same commit subjects in the same order, no conflict
+#     markers, no file changed against the tag that our commits do not touch, our signing/release tooling (jiko/,
+#     acompa/, scripts/acompa-release.sh, release/ExportOptions.acompa.plist) byte-identical to acompa's, and it
+#     writes the range-diff (old commits vs resolved) under ~/studio/data/clauds-update/agent/. Only then does it
+#     build (the build is the test), push and install, and it sends one kwetu-notify (tag, files, range-diff). If
+#     the agent or a check fails: the rebase is aborted, nothing is installed, red status plus one notice with the
 #     agent's summary.
 #  4. Installs into /Applications only while Clauds Local is not running (it moves Claude's files when it switches
 #     accounts, so it is never killed, and no Apple Events are sent: they could raise a macOS prompt). While it
@@ -165,20 +167,22 @@ if [ "$NEEDS_REBASE" = 0 ] && [ "$O_SRC" = "$BUILT_SHA" ] && [ "$FORCE" != 1 ]; 
 fi
 
 # Conflicts -----------------------------------------------------------------------------------------------------------
+. "$(cd "$(dirname "$0")" && pwd)/agent-resolve.sh"
+AR_WT="$WT" AR_DIR="$AGENT_DIR" AR_JOB="clauds-update" AR_MODEL="${CLAUDS_AGENT_MODEL:-opus}" AR_TIMEOUT="$AGENT_TIMEOUT"
+AR_OWNER_DIR="${CLAUDS_AGENT_CLAUDE_DIR:-$HOME/.claude-personal-dimagi}" AR_PROTECT="$TOOLING"
+w() { ar_git "$@"; }   # the worktree's git, always with hooks, fsmonitor and external diff off
 AGENT_RESOLVED=0 AGENT_FILES=""
 # check_agent_rebase: the script's own verdict on the agent's rebase. Prints why not, or nothing.
 check_agent_rebase() {
     local n bad extra
-    if [ -d "$(w rev-parse --git-path rebase-merge)" ] || [ -d "$(w rev-parse --git-path rebase-apply)" ]; then
-        echo "the rebase is not finished (conflicts: $(w diff --name-only --diff-filter=U | tr '\n' ' '))"; return 1
-    fi
+    if ar_in_rebase; then echo "the rebase is not finished"; return 1; fi
     [ -z "$(w status --porcelain --untracked-files=no)" ] || { echo "the worktree has uncommitted changes"; return 1; }
     w merge-base --is-ancestor "$TAG" HEAD || { echo "HEAD does not contain $TAG"; return 1; }
     n="$(w rev-list --count "$TAG..HEAD")"
     [ "$n" = "$(g rev-list --count "$OLD_BASE..$O_SRC")" ] || { echo "HEAD carries $n commits, not our $(g rev-list --count "$OLD_BASE..$O_SRC")"; return 1; }
     [ "$(g log --reverse --format=%s "$OLD_BASE..$O_SRC")" = "$(w log --reverse --format=%s "$TAG..HEAD")" ] \
         || { echo "commit subjects differ from $OURS (dropped, reordered or reworded commits)"; return 1; }
-    bad="$(w diff "$TAG" HEAD | grep -nE '^\+(<{7}|>{7})( |$)|^\+={7}$' | head -n 3)"
+    bad="$(w diff --no-ext-diff --no-textconv "$TAG" HEAD | grep -nE '^\+(<{7}|>{7})( |$)|^\+={7}$' | head -n 3)"
     [ -z "$bad" ] || { echo "conflict markers left: $bad"; return 1; }
     extra="$(comm -23 <(w diff --name-only "$TAG" HEAD | sort) <(g diff --name-only "$OLD_BASE" "$O_SRC" | sort) | head -n 5 | tr '\n' ' ')"
     [ -z "$extra" ] || { echo "files changed against $TAG that $OURS never touched: $extra"; return 1; }
@@ -187,77 +191,41 @@ check_agent_rebase() {
     return 0
 }
 resolve_conflicts() {
-    local stopped files why="" out prompt rc summary model="${CLAUDS_AGENT_MODEL:-opus}"
+    local stopped files why=""
     stopped="$(w log -1 --format='%h %s' REBASE_HEAD 2>/dev/null || true)"
     files="$(w diff --name-only --diff-filter=U | tr '\n' ' ')"
     [ "${CLAUDS_AGENT:-1}" = 0 ] && why="CLAUDS_AGENT=0"
     [ -z "$why" ] && [ "$(state_get agent_tag)" = "$TAG" ] && why="an agent already tried $TAG on $(state_get agent_at)"
     [ -z "$why" ] && ! command -v claude >/dev/null && why="claude is not on PATH"
+    [ -z "$why" ] && ! command -v sandbox-exec >/dev/null && why="sandbox-exec is missing"
     if [ -n "$why" ]; then
         w rebase --abort
         notify "conflict-$TAG-$O_SRC" "Clauds Local update needs a look" "Rebase of $OURS onto $TAG has conflicts (at: $stopped; files: $files). No agent: $why. Nothing installed."
         fail "rebase of $OURS onto $TAG has conflicts (at: $stopped; files: $files); no agent ($why); nothing installed"
     fi
-    mkdir -p "$AGENT_DIR"
-    out="$AGENT_DIR/$(date +%Y%m%d-%H%M)-$TAG.jsonl"
-    state_set --arg t "$TAG" --arg at "$(date '+%Y-%m-%d %H:%M')" --arg o "$out" '.agent_tag=$t | .agent_at=$at | .agent_transcript=$o'
-    write_status 1 "agent resolving rebase conflicts onto $TAG (started $(date '+%H:%M'); transcript $out)"; STATUS_WRITTEN=0
-    prompt="You are running unattended from the nightly clauds-update job on jiko; nobody is watching.
-
-This directory is a git worktree of Brian's fork of Clauds (upstream codeFi/clauds), a macOS menu bar app in
-Swift. It is in the middle of \`git rebase --onto $TAG $OLD_BASE\` (detached HEAD): our $(g rev-list --count "$OLD_BASE..$O_SRC") commits from
-branch $OURS (the \"Clauds Local\" build: its own bundle id, Developer ID signing, notarization, a Sparkle feed
-on jiko) are being replayed onto upstream release $TAG. It stopped with conflicts at: $stopped. Conflicted
-files: $files. Later commits may conflict too.
-
-Finish the rebase:
-- For every conflict understand both sides first: upstream's change (\`git log --oneline $OLD_BASE..$TAG -- <file>\`,
-  \`git show <commit> -- <file>\`) and our commit's intent (\`git show REBASE_HEAD\`). Keep both behaviours. When
-  upstream now does what one of our commits did, keep upstream's version plus only what ours adds on top.
-- Never drop, skip, squash, reword or reorder our commits. Do not run git rebase --skip or --abort.
-- Do not change files none of our commits touch, and never change jiko/, acompa/, scripts/acompa-release.sh or
-  release/ExportOptions.acompa.plist (the job refuses the result if you do).
-- After each pass: \`git add <files>\`, then \`git rebase --continue\` (no editor opens). Repeat until finished.
-- Check that it compiles with \`swift build\` before each \`git rebase --continue\` (you cannot amend a commit
-  afterwards here), and once more when the rebase is finished.
-- Never push, sign, release or touch anything outside this worktree. The job checks your result, then builds,
-  notarizes, publishes and installs it itself.
-- If you cannot finish safely, stop and leave the worktree as it is; explain why.
-- Shell access is limited to the git commands named here (plus read-only git) and the test/build command.
-  Run each command on its own: no chaining with ; && or |, no redirections, no VAR=value prefixes (those are refused).
-  Use the Read/Grep/Glob tools to look at files.
-
-End with a short summary for Brian (what conflicted and how each was resolved, and the swift build result).
-Make the very last line exactly: RESOLVED: <space-separated paths of the files you resolved>"
-    log "rebase stopped at $stopped ($files); starting a headless agent ($model, limit ${AGENT_TIMEOUT}s, transcript $out)"
-    ( cd "$WT" && CLAUDE_CONFIG_DIR="${CLAUDS_AGENT_CLAUDE_DIR:-$HOME/.claude-personal-dimagi}" \
-        GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_PAGER=cat GIT_TERMINAL_PROMPT=0 \
-        GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
-        GIT_CONFIG_KEY_1=core.pager GIT_CONFIG_VALUE_1=cat GIT_CONFIG_KEY_2=diff.external GIT_CONFIG_VALUE_2= \
-        timeout -k 60 "$AGENT_TIMEOUT" claude -p "$prompt" --model "$model" --output-format stream-json --verbose \
-        --restricted --strict-mcp-config --permission-mode acceptEdits \
-        --tools "Read,Edit,Write,Grep,Glob,Bash" \
-        --allowedTools "Read" "Edit" "Write" "Grep" "Glob" \
-            "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git grep:*)" \
-            "Bash(git ls-files:*)" "Bash(git merge-base:*)" "Bash(git rev-parse:*)" "Bash(git rev-list:*)" \
-            "Bash(git blame:*)" "Bash(git add:*)" "Bash(git rm:*)" "Bash(git checkout --ours:*)" \
-            "Bash(git checkout --theirs:*)" "Bash(git rebase --continue)" "Bash(swift build)" \
-        --disallowedTools "Bash(git push:*)" "Bash(git config:*)" "Bash(git -c:*)" "Bash(git remote:*)" \
-            "Bash(git rebase --skip:*)" "Bash(git rebase --abort:*)" "Bash(git rebase --exec:*)" \
-        ) </dev/null >"$out" 2>"$out.err"
-    rc=$?
-    summary="$(jq -rs '[.[] | select(.type=="result")] | last | .result // empty' "$out" 2>/dev/null)"
-    AGENT_FILES="$(printf '%s\n' "$summary" | sed -n 's/^RESOLVED:[[:space:]]*//p' | tail -n 1)"; AGENT_FILES="${AGENT_FILES:-$files}"
-    summary="$(printf '%s\n' "$summary" | grep -v '^RESOLVED:' | head -c 1200)"
-    log "agent exited $rc$([ "$rc" = 124 ] && echo " (timed out after ${AGENT_TIMEOUT}s)")"
-    if why="$(check_agent_rebase)"; then
-        AGENT_RESOLVED=1
-        log "agent's rebase accepted; resolved $AGENT_FILES"
+    state_set --arg t "$TAG" --arg at "$(date '+%Y-%m-%d %H:%M')" '.agent_tag=$t | .agent_at=$at'
+    write_status 1 "agent resolving rebase conflicts onto $TAG (started $(date '+%H:%M'); $AGENT_DIR)"; STATUS_WRITTEN=0
+    AR_UPSTREAM_RANGE="$OLD_BASE..$TAG"
+    AR_BRIEF="The worktree is Brian's fork of Clauds (a Swift macOS menu bar app; upstream codeFi/clauds). The job is
+rebasing our $(g rev-list --count "$OLD_BASE..$O_SRC") commits from branch $OURS (the \"Clauds Local\" build: own bundle id,
+Developer ID signing, notarization, a Sparkle feed on jiko) from upstream $OLD_BASE onto upstream release $TAG.
+Never drop our behaviour; never change jiko/, acompa/, scripts/acompa-release.sh or release/ExportOptions.acompa.plist.
+The job builds the app afterwards, so a resolution must compile."
+    if ar_resume && why="$(check_agent_rebase)"; then
+        AGENT_RESOLVED=1 AGENT_FILES="$AR_FILES"
+        w range-diff --no-color --no-ext-diff "$OLD_BASE..$O_SRC" "$TAG..HEAD" >"$AR_RUN/range-diff.txt" 2>&1
+        log "agent's rebase accepted after $AR_PASSES pass(es); resolved $AGENT_FILES; range-diff $AR_RUN/range-diff.txt"
         return 0
     fi
-    w rebase --abort >/dev/null 2>&1
-    notify "agent-$TAG-$O_SRC" "Clauds Local update needs a look" "The agent did not finish the rebase onto $TAG safely (exit $rc): $why. Nothing installed. Agent: ${summary:-no summary; see $out}"
-    fail "agent could not resolve the rebase onto $TAG (exit $rc): $why; nothing installed (transcript $out)"
+    why="${why:-$AR_WHY}"
+    if [ "$AR_QUARANTINE" = 1 ]; then
+        rm -rf "$WT"; g worktree prune   # git metadata was touched: never run git in it again; next run makes a fresh one
+        why="$why; worktree deleted"
+    else
+        w rebase --abort >/dev/null 2>&1
+    fi
+    notify "agent-$TAG-$O_SRC" "Clauds Local update needs a look" "The agent did not finish the rebase onto $TAG safely: $why. Nothing installed. Agent: $(printf '%s' "${AR_SUMMARY:-no summary}" | head -c 900) (files in ${AR_RUN:-$AGENT_DIR})"
+    fail "agent could not resolve the rebase onto $TAG: $why; nothing installed (${AR_RUN:-$AGENT_DIR})"
 }
 
 # 2. Rebase in our own worktree --------------------------------------------------------------------------------------
@@ -265,7 +233,6 @@ if [ ! -d "$WT/.git" ] && [ ! -f "$WT/.git" ]; then
     rm -rf "$WT"
     g worktree add -q --detach "$WT" "$O_SRC" || fail "git worktree add failed"
 fi
-w() { git -C "$WT" "$@"; }
 w rebase --abort >/dev/null 2>&1 || true
 w reset -q --hard && w clean -q -fdx -e build/ -e .build/ || fail "cannot clean the worktree"
 w checkout -q --detach "$O_SRC" || fail "checkout $OURS failed"
@@ -304,5 +271,5 @@ fi
 log "installing on jiko"
 install_or_defer "updated to $(app_field "$STAGED" CFBundleShortVersionString) ($NEW_BUILD) on upstream $TAG; published to svc:apps"
 [ "$AGENT_RESOLVED" = 1 ] && notify "agent-built-$O_NEW" "Clauds Local updated; agent resolved conflicts" \
-    "Clauds Local $NEW_BUILD on upstream $TAG is published; the agent resolved: $AGENT_FILES."
+    "Clauds Local $NEW_BUILD on upstream $TAG is published; the agent resolved: $AGENT_FILES (range-diff $AR_RUN/range-diff.txt)."
 log "done: $NEW_BUILD"
