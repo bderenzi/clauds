@@ -10,8 +10,9 @@
 #     and pushes `acompa` to origin (bderenzi/clauds) with --force-with-lease.
 #     When the rebase stops on conflicts, a headless Claude Code agent resolves them through jiko/agent-resolve.sh
 #     (shared with sure-update and voiceink-update; read its header): the agent runs no commands, only edits the
-#     conflicted files from context the script writes for each pass, sandboxed (sandbox-exec), --restricted, from
-#     outside the worktree, as the bot login when ~/.config/studio/agent-claude/oauth-token exists. The script runs
+#     conflicted files from context the script writes for each pass, sandboxed (sandbox-exec: writes only to the
+#     conflicted files and its pass dir), --restricted, from outside the worktree, only as the bot login
+#     (~/.config/studio/agent-claude/oauth-token from `claude setup-token`; without it: notice, no agent). The script runs
 #     every git command (hooks, fsmonitor, external diff off), checks each pass, and at most once per upstream tag
 #     (state.json agent_tag), within CLAUDS_AGENT_TIMEOUT (3600 s). Afterwards it checks the result itself:
 #     rebase finished, clean tree, the tag is an ancestor, the same commit subjects in the same order, no conflict
@@ -32,7 +33,7 @@
 #
 # Env: CLAUDS_REPO (default ~/src/personal/clauds), CLAUDS_UPDATE_FORCE=1 (rebuild even when up to date),
 # CLAUDS_AGENT=0 (no agent: a conflict just goes red and notifies), CLAUDS_AGENT_MODEL (opus),
-# CLAUDS_AGENT_TIMEOUT (seconds), CLAUDS_AGENT_CLAUDE_DIR, JIKO_STATUS_DIR.
+# CLAUDS_AGENT_TIMEOUT (seconds), JIKO_STATUS_DIR.
 set -uo pipefail
 
 REPO="${CLAUDS_REPO:-$HOME/src/personal/clauds}"
@@ -169,7 +170,7 @@ fi
 # Conflicts -----------------------------------------------------------------------------------------------------------
 . "$(cd "$(dirname "$0")" && pwd)/agent-resolve.sh"
 AR_WT="$WT" AR_DIR="$AGENT_DIR" AR_JOB="clauds-update" AR_MODEL="${CLAUDS_AGENT_MODEL:-opus}" AR_TIMEOUT="$AGENT_TIMEOUT"
-AR_OWNER_DIR="${CLAUDS_AGENT_CLAUDE_DIR:-$HOME/.claude-personal-dimagi}" AR_PROTECT="$TOOLING"
+AR_PROTECT="$TOOLING"
 w() { ar_git "$@"; }   # the worktree's git, always with hooks, fsmonitor and external diff off
 AGENT_RESOLVED=0 AGENT_FILES=""
 # check_agent_rebase: the script's own verdict on the agent's rebase. Prints why not, or nothing.
@@ -196,8 +197,7 @@ resolve_conflicts() {
     files="$(w diff --name-only --diff-filter=U | tr '\n' ' ')"
     [ "${CLAUDS_AGENT:-1}" = 0 ] && why="CLAUDS_AGENT=0"
     [ -z "$why" ] && [ "$(state_get agent_tag)" = "$TAG" ] && why="an agent already tried $TAG on $(state_get agent_at)"
-    [ -z "$why" ] && ! command -v claude >/dev/null && why="claude is not on PATH"
-    [ -z "$why" ] && ! command -v sandbox-exec >/dev/null && why="sandbox-exec is missing"
+    [ -z "$why" ] && why="$(ar_ready)"
     if [ -n "$why" ]; then
         w rebase --abort
         notify "conflict-$TAG-$O_SRC" "Clauds Local update needs a look" "Rebase of $OURS onto $TAG has conflicts (at: $stopped; files: $files). No agent: $why. Nothing installed."
