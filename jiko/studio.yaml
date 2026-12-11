@@ -1,4 +1,5 @@
 # Daily on jiko: keep Clauds Local current with upstream Clauds releases (see clauds-update.sh).
+# Rebase conflicts go to a headless Claude (once per upstream tag); the script checks its result first.
 # Deploy from the acompa branch:
 #   studioctl deploy ~/src/personal/clauds/jiko --ref acompa
 # Status for the dash: ~/studio/status/clauds-update.json (jiko.job-status/v1).
