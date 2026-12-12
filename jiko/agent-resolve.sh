@@ -137,7 +137,7 @@ ar_pass() {
     local onto; onto="$(cat "$(ar_git rev-parse --path-format=absolute --git-path rebase-merge)/onto" 2>/dev/null)"
     while IFS= read -r f; do
         [ -n "$f" ] || continue
-        printf '%s\n' "${files[@]}" | grep -qxF -- "$f" && continue
+        grep -qxF -- "$f" <<<"$(printf '%s\n' "${files[@]}")" && continue
         ar_path_bad "$f" >/dev/null && continue
         [ -f "$AR_WT/$f" ] && [ ! -L "$AR_WT/$f" ] || continue
         also+=("$f")
@@ -259,23 +259,23 @@ SB
     [ -z "$extra" ] || { AR_WHY="the agent changed files it was not allowed to edit: $extra"; return 1; }
     local touched=()   # editable files of ours the agent actually changed
     for f in ${also[@]+"${also[@]}"}; do
-        printf '%s\n' "$changed" | grep -qxF -- "$f" && touched+=("$f")
+        grep -qxF -- "$f" <<<"$(printf '%s\n' "$changed")" && touched+=("$f")
     done
     local dels=() d
     while read -r d f; do
         [ "$d" = DELETE ] || continue
-        printf '%s\n' "${files[@]}" | grep -qxF -- "$f" || { AR_WHY="decisions.txt deletes $f, which is not in conflict"; return 1; }
+        grep -qxF -- "$f" <<<"$(printf '%s\n' "${files[@]}")" || { AR_WHY="decisions.txt deletes $f, which is not in conflict"; return 1; }
         dels+=("$f")
     done < <(grep -v '^#' "$ctx/decisions.txt")
     for f in "${files[@]}" ${touched[@]+"${touched[@]}"}; do
-        printf '%s\n' ${dels[@]+"${dels[@]}"} | grep -qxF -- "$f" && continue
+        grep -qxF -- "$f" <<<"$(printf '%s\n' ${dels[@]+"${dels[@]}"})" && continue
         [ -f "$AR_WT/$f" ] && [ ! -L "$AR_WT/$f" ] || { AR_WHY="$f is missing (or not a plain file) after the agent pass"; return 1; }
         if grep -nE '^(<{7}|>{7})( |$)|^={7}$|^\|{7}( |$)' "$AR_WT/$f" >/dev/null; then
             AR_WHY="conflict markers left in $f"; return 1
         fi
     done
     for f in "${files[@]}" ${touched[@]+"${touched[@]}"}; do
-        if printf '%s\n' ${dels[@]+"${dels[@]}"} | grep -qxF -- "$f"; then ar_git rm -q -- "$f" >/dev/null 2>&1 || { AR_WHY="git rm $f failed"; return 1; }
+        if grep -qxF -- "$f" <<<"$(printf '%s\n' ${dels[@]+"${dels[@]}"})"; then ar_git rm -q -- "$f" >/dev/null 2>&1 || { AR_WHY="git rm $f failed"; return 1; }
         else ar_git add -- "$f" || { AR_WHY="git add $f failed"; return 1; }; fi
     done
     AR_FILES="$(printf '%s\n' $AR_FILES "${files[@]}" ${touched[@]+"${touched[@]}"} | sed '/^$/d' | sort -u | tr '\n' ' ')"
