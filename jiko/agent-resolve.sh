@@ -11,7 +11,8 @@
 #   - with its cwd in the pass directory, the worktree added with --add-dir, so no project settings, hooks,
 #     CLAUDE.md or .mcp.json from the (upstream-controlled) worktree load; and --restricted, so user and
 #     project settings files are ignored as well;
-#   - under sandbox-exec: file writes only to the exact conflicted files (plus the Edit tool's
+#   - under sandbox-exec: file writes only to the exact conflicted files and the existing, non-conflicted files
+#     our commits touch (onto..HEAD plus the commit being replayed; same path rules) (plus the Edit tool's
 #     `<file>.tmp.<pid>.<hex>` temp sibling, which must not exist beforehand) and the pass directory; HOME, XDG dirs, TMPDIR and CLAUDE_CONFIG_DIR all point inside the pass
 #     directory, so nothing else on the machine (no caches, no build dirs, no Claude config) is writable;
 #   - only with the bot's long-lived token (AR_TOKEN_FILE, default ~/.config/studio/agent-claude/oauth-token,
@@ -22,9 +23,10 @@
 # a quote, backslash or newline in its name.
 # After each pass the script checks: git metadata unchanged (the worktree's .git file, repo and worktree
 # config, info/attributes, hooks, every .gitattributes/.gitmodules), no file anywhere in the worktree
-# (tracked, untracked or ignored: build dirs included) written since the pass started except the conflicted
-# files, no new untracked or ignored names, the only changed tracked files are the conflicted ones, no
-# conflict markers left. Then it does `git add`/`git rm`
+# (tracked, untracked or ignored: build dirs included) written since the pass started except the editable
+# files, no new untracked or ignored names, the only changed tracked files are editable ones, no
+# conflict markers left. Then it does `git add`/`git rm` (changed non-conflicted files are added too and
+# folded into the commit being replayed)
 # (decisions.txt `DELETE <path>` lines, conflicted paths only) and `git rebase --continue`. A commit that
 # would become empty, a protected path (AR_PROTECT) in conflict, or any failed check stops it for a human.
 #
@@ -56,7 +58,7 @@ ar_fingerprint() {
         for f in "$admin/config.worktree" "$admin/gitdir" "$common/config" "$common/info/attributes" "$common/info/exclude"; do
             echo "$f:"; cat "$f" 2>/dev/null
         done
-        echo "hooks:"; ls -la "$common/hooks" 2>/dev/null
+        echo "hooks:"; ls -lA "$common/hooks" 2>/dev/null
         find "$AR_WT" -path "$AR_WT/.git" -prune -o \( -name .gitattributes -o -name .gitmodules \) -type f -print0 2>/dev/null \
             | sort -z | xargs -0 shasum 2>/dev/null
     } | shasum | cut -d' ' -f1
@@ -69,9 +71,25 @@ ar_ready() {
     return 0
 }
 ar_sbx_re() { printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g'; }   # a path as a literal sandbox regex
+# ar_path_bad <path>: prints why the agent may not edit this path, or nothing (exit 1) when it may.
+ar_path_bad() {
+    local f="$1" p d
+    case "/$f" in */.git*|*/.claude/*|*/CLAUDE.md|*/.mcp.json) echo "an agent may not edit it"; return 0 ;; esac
+    for p in ${AR_PROTECT:-}; do
+        case "$f" in "$p"|"$p"/*) echo "protected"; return 0 ;; esac
+    done
+    case "$f" in *'"'*|*\\*|*$'\n'*) echo "path has a quote, backslash or newline"; return 0 ;; esac
+    [ -L "$AR_WT/$f" ] && { echo "symlink in the worktree"; return 0; }
+    d="${f%/*}"
+    while [ "$d" != "$f" ] && [ -n "$d" ]; do
+        [ -L "$AR_WT/$d" ] && { echo "under the symlinked directory $d"; return 0; }
+        case "$d" in */*) d="${d%/*}" ;; *) break ;; esac
+    done
+    return 1
+}
 ar_untracked() { ar_git ls-files --others -z 2>/dev/null | shasum | cut -d' ' -f1; }
 ar_unmerged() { ar_git diff --name-only --diff-filter=U 2>/dev/null; }
-ar_in_rebase() { [ -d "$(ar_git rev-parse --git-path rebase-merge)" ] || [ -d "$(ar_git rev-parse --git-path rebase-apply)" ]; }
+ar_in_rebase() { [ -d "$(ar_git rev-parse --path-format=absolute --git-path rebase-merge)" ] || [ -d "$(ar_git rev-parse --path-format=absolute --git-path rebase-apply)" ]; }
 
 # ar_rebase <git rebase args...>: start a rebase; on conflicts, hand each stop to the agent.
 ar_rebase() {
@@ -104,25 +122,28 @@ ar_loop() {
 
 # ar_pass <dir> <deadline> <fingerprint>: one conflict stop, resolved by the agent, committed by this script.
 ar_pass() {
-    local ctx="$1" deadline="$2" fp0="$3" stopped files=() f p safe ut0 changed extra rc out cfg tok model
+    local ctx="$1" deadline="$2" fp0="$3" stopped files=() also=() f safe ut0 changed extra rc out cfg tok model why
     mkdir -p "$ctx/files" "$ctx/tmp" "$ctx/cfg"
     stopped="$(ar_git log -1 --format='%h %s' REBASE_HEAD 2>/dev/null)"
     while IFS= read -r f; do [ -n "$f" ] && files+=("$f"); done < <(ar_unmerged)
     [ "${#files[@]}" -gt 0 ] || { AR_WHY="rebase stopped at $stopped without conflicts (an empty commit?); see $AR_RUN/rebase.log"; return 1; }
     for f in "${files[@]}"; do
-        case "/$f" in */.git*|*/.claude/*|*/CLAUDE.md|*/.mcp.json) AR_WHY="conflict in $f, which an agent may not resolve"; return 1 ;; esac
-        for p in ${AR_PROTECT:-}; do
-            case "$f" in "$p"|"$p"/*) AR_WHY="conflict in protected $f"; return 1 ;; esac
-        done
-        case "$f" in *'"'*|*\\*|*$'\n'*) AR_WHY="conflicted path with a quote, backslash or newline: $f"; return 1 ;; esac
+        why="$(ar_path_bad "$f")" && { AR_WHY="conflict in $f: $why"; return 1; }
         ar_git ls-files -u -- "$f" | awk '$1 == "120000" {bad=1} END {exit !bad}' && { AR_WHY="$f is a symlink on one side"; return 1; }
-        [ -L "$AR_WT/$f" ] && { AR_WHY="$f is a symlink in the worktree"; return 1; }
-        local d="${f%/*}"
-        while [ "$d" != "$f" ] && [ -n "$d" ]; do
-            [ -L "$AR_WT/$d" ] && { AR_WHY="$f sits under the symlinked directory $d"; return 1; }
-            case "$d" in */*) d="${d%/*}" ;; *) break ;; esac
-        done
     done
+    # Also editable: files our commits touch (the one being replayed and those already replayed) that are not in
+    # conflict, so a resolution that needs a matching change elsewhere in our code can make it. Unsafe paths and
+    # files that do not exist as plain files in the worktree are left out (the agent cannot create files).
+    local onto; onto="$(cat "$(ar_git rev-parse --path-format=absolute --git-path rebase-merge)/onto" 2>/dev/null)"
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        printf '%s\n' "${files[@]}" | grep -qxF -- "$f" && continue
+        ar_path_bad "$f" >/dev/null && continue
+        [ -f "$AR_WT/$f" ] && [ ! -L "$AR_WT/$f" ] || continue
+        also+=("$f")
+    done < <({ ar_git diff-tree --no-commit-id --name-only -r REBASE_HEAD 2>/dev/null
+               [ -n "$onto" ] && ar_git diff --name-only "$onto" HEAD 2>/dev/null; } | sort -u | head -n 200)
+    local editable=("${files[@]}" ${also[@]+"${also[@]}"})
     # Context for the agent.
     ar_git show --no-ext-diff --no-textconv --stat --patch REBASE_HEAD 2>&1 | head -c 400000 >"$ctx/our-commit.patch"
     for f in "${files[@]}"; do
@@ -150,6 +171,11 @@ ar_pass() {
         echo "  does not exist on that side."
         echo "- files/<...>.upstream-history.patch: upstream's commits to that file in $AR_UPSTREAM_RANGE."
         echo "- decisions.txt: add 'DELETE <path>' for a conflicted file that must be deleted."
+        if [ "${#also[@]}" -gt 0 ]; then
+            echo
+            echo "Not in conflict, but our commits touch them, so you may edit them too when the resolution needs it:"
+            for f in "${also[@]}"; do echo "- $f"; done
+        fi
     } >"$ctx/README.md"
     local prompt="You are resolving git rebase conflicts unattended for jiko's nightly $AR_JOB job; nobody is watching.
 Read $ctx/README.md first, then the files it lists. You cannot run commands: you have Read, Grep, Glob and Edit.
@@ -157,18 +183,20 @@ Read $ctx/README.md first, then the files it lists. You cannot run commands: you
 Edit each conflicted file in $AR_WT so that it is the correct merge: understand both sides first (upstream's
 change and history, and what our commit intends) and keep both behaviours. When upstream now does what our
 commit did, keep upstream's version and keep only what ours adds on top. Remove every conflict marker.
-Change nothing except the conflicted files (and decisions.txt): any other change makes the job reject the
-pass. The job then stages your files and continues the rebase itself, builds, and tests.
+Change nothing except the conflicted files, decisions.txt and, only when the correct resolution needs it,
+the other files README.md lists as editable (files our commits touch); any other change makes the job reject
+the pass. The job then stages your files and continues the rebase itself, builds, and tests.
 If you cannot resolve a file safely, leave its conflict markers in and explain why; the job stops for a human.
 
-End with a short summary for Brian: each file, what conflicted, and how you resolved it."
+End with a short summary for Brian: each file, what conflicted, and how you resolved it; name any
+non-conflicted file you changed and why."
     # The agent runs as the bot (token only) in a throwaway config dir; HOME, XDG and TMPDIR stay inside $ctx.
     tok="$(ar_token_file)"
     if ! AR_WHY="$(ar_ready)"; then AR_NOT_READY=1; AR_PASSES=$((AR_PASSES - 1)); return 1; fi
     cfg="$ctx/cfg"
     mkdir -p "$cfg" "$ctx/home" "$ctx/xdg/config" "$ctx/xdg/cache" "$ctx/xdg/data" "$ctx/xdg/state" && chmod 700 "$ctx"
     local allow="" ew
-    for f in "${files[@]}"; do
+    for f in "${editable[@]}"; do
         ew="$(ar_sbx_re "$AR_WT/$f")"
         allow="$allow (literal \"$AR_WT/$f\") (regex #\"^$ew\\.tmp\\.[0-9]+\\.[0-9a-f]+\$\")"
     done
@@ -180,17 +208,17 @@ End with a short summary for Brian: each file, what conflicted, and how you reso
     (literal "/dev/null") (regex #"^/dev/fd/") (regex #"^/dev/tty"))
 SB
     local edits=() 
-    for f in "${files[@]}"; do edits+=("Edit(/$AR_WT/$f)"); done
+    for f in "${editable[@]}"; do edits+=("Edit(/$AR_WT/$f)"); done
     ut0="$(ar_untracked)"
     local claude t0; claude="$(command -v claude)"
     # Claude's Edit writes <file>.tmp.<pid>.<hex> and renames it; none may exist before the agent starts.
-    for f in "${files[@]}"; do
+    for f in "${editable[@]}"; do
         if ls "$AR_WT/$f".tmp.* >/dev/null 2>&1; then AR_WHY="a leftover $f.tmp.* file exists in the worktree"; return 1; fi
     done
     t0="$(date +%s)"; sleep 1   # the start time stays in this shell, out of the agent's reach
     model="${AR_MODEL:-opus}"
     out="$ctx/transcript.jsonl"
-    log "conflict pass $AR_PASSES at $stopped (${files[*]}); agent $model (bot), transcript $out"
+    log "conflict pass $AR_PASSES at $stopped (${files[*]}; also editable: ${#also[@]} files of ours); agent $model (bot), transcript $out"
     local left=$(( deadline - $(date +%s) )); [ "$left" -ge 120 ] || left=120
     ( cd "$ctx" || exit 1
       unset ANTHROPIC_API_KEY
@@ -223,30 +251,34 @@ SB
         AR_WHY="could not scan the worktree for files written during the agent pass: $(head -c 300 "$written.err")"; return 1
     fi
     extra="$(comm -23 <(sed "s|^$AR_WT/||" "$written" | sort -u) \
-        <(printf '%s\n' "${files[@]}" | sort -u) | head -n 5 | tr '\n' ' ')"
+        <(printf '%s\n' "${editable[@]}" | sort -u) | head -n 5 | tr '\n' ' ')"
     rm -f "$written" "$written.err"
-    [ -z "$extra" ] || { AR_WHY="files written during the agent pass that were not in conflict: $extra"; return 1; }
+    [ -z "$extra" ] || { AR_WHY="files written during the agent pass that it was not allowed to edit: $extra"; return 1; }
     changed="$(ar_git diff --name-only 2>/dev/null)"
-    extra="$(comm -23 <(printf '%s\n' "$changed" | sed '/^$/d' | sort -u) <(printf '%s\n' "${files[@]}" | sort -u) | tr '\n' ' ')"
-    [ -z "$extra" ] || { AR_WHY="the agent changed files that were not in conflict: $extra"; return 1; }
+    extra="$(comm -23 <(printf '%s\n' "$changed" | sed '/^$/d' | sort -u) <(printf '%s\n' "${editable[@]}" | sort -u) | tr '\n' ' ')"
+    [ -z "$extra" ] || { AR_WHY="the agent changed files it was not allowed to edit: $extra"; return 1; }
+    local touched=()   # editable files of ours the agent actually changed
+    for f in ${also[@]+"${also[@]}"}; do
+        printf '%s\n' "$changed" | grep -qxF -- "$f" && touched+=("$f")
+    done
     local dels=() d
     while read -r d f; do
         [ "$d" = DELETE ] || continue
         printf '%s\n' "${files[@]}" | grep -qxF -- "$f" || { AR_WHY="decisions.txt deletes $f, which is not in conflict"; return 1; }
         dels+=("$f")
     done < <(grep -v '^#' "$ctx/decisions.txt")
-    for f in "${files[@]}"; do
+    for f in "${files[@]}" ${touched[@]+"${touched[@]}"}; do
         printf '%s\n' ${dels[@]+"${dels[@]}"} | grep -qxF -- "$f" && continue
-        [ -f "$AR_WT/$f" ] || { AR_WHY="$f is missing after the agent pass"; return 1; }
+        [ -f "$AR_WT/$f" ] && [ ! -L "$AR_WT/$f" ] || { AR_WHY="$f is missing (or not a plain file) after the agent pass"; return 1; }
         if grep -nE '^(<{7}|>{7})( |$)|^={7}$|^\|{7}( |$)' "$AR_WT/$f" >/dev/null; then
             AR_WHY="conflict markers left in $f"; return 1
         fi
     done
-    for f in "${files[@]}"; do
+    for f in "${files[@]}" ${touched[@]+"${touched[@]}"}; do
         if printf '%s\n' ${dels[@]+"${dels[@]}"} | grep -qxF -- "$f"; then ar_git rm -q -- "$f" >/dev/null 2>&1 || { AR_WHY="git rm $f failed"; return 1; }
         else ar_git add -- "$f" || { AR_WHY="git add $f failed"; return 1; }; fi
     done
-    AR_FILES="$(printf '%s\n' $AR_FILES "${files[@]}" | sed '/^$/d' | sort -u | tr '\n' ' ')"
+    AR_FILES="$(printf '%s\n' $AR_FILES "${files[@]}" ${touched[@]+"${touched[@]}"} | sed '/^$/d' | sort -u | tr '\n' ' ')"
     local head0; head0="$(ar_git rev-parse HEAD)"
     if ar_git rebase --continue >>"$AR_RUN/rebase.log" 2>&1 || { ar_in_rebase && [ -n "$(ar_unmerged)" ]; }; then
         # The commit made from this pass's resolution: the first commit after head0 on the way to HEAD.
