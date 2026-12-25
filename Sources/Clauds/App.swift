@@ -83,6 +83,10 @@ struct ClaudsApp {
             print("uses: \(used.lastPathComponent)")
             exit(0)
         }
+        // Check: Clauds --rotation-check. Compares the auto-switch decision with the rule of 1.0.1 on simulated weeks.
+        if args.count == 2, args[1] == "--rotation-check" {
+            do { try RotationCheck.run(); exit(0) } catch { print("error: \(error)"); exit(1) }
+        }
         // Check: Clauds --auto-switch-check. Tests the auto-switch decision with fake numbers.
         if args.count == 2, args[1] == "--auto-switch-check" {
             let failures = AutoSwitch.selfCheck()
@@ -390,7 +394,7 @@ struct MenuContent: View {
         if mode == .auto {
             guard Prompt.confirm(
                 title: "Switch automatically?",
-                message: "When the current account reaches \(AutoSwitch.threshold)% of a limit, Clauds goes to the account with the most room. It does not ask. Claude quits and opens again, and running Claude Code sessions in the app stop.\n\nUse \"Ask Me First\" if you want to decide each time.",
+                message: "When the current account reaches \(AutoSwitch.fiveHourStop)% of its 5-hour limit or \(AutoSwitch.weeklyStop)% of a weekly limit, Clauds goes to an account that has room. To pick one, it looks at how much of each weekly limit is left and how soon that limit resets, so that less of it is lost. It does not ask. Claude quits and opens again, and running Claude Code sessions in the app stop.\n\nUse \"Ask Me First\" if you want to decide each time.",
                 button: "Switch Automatically")
             else { return }
         }

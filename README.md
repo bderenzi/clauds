@@ -59,8 +59,9 @@ is signed out.
   copies: all accounts use the same session files.
 - **Session owners.** The app records which account made each session. In Side by Side, each
   account sees only its own sessions (unless you turn on sharing there, which is risky).
-- **Auto-switch near a limit.** When the current account is at 90% of a limit, the app goes to the
-  account with the most room. It asks first, or switches by itself. Off by default.
+- **Auto-switch near a limit.** When the current account is near a limit, the app goes to an account that
+  has room. It picks the account so that less of your weekly limits is lost at their resets. It asks
+  first, or switches by itself. Off by default.
 - **Live usage.** See the 5-hour limit, the weekly limit, and the weekly per-model limit for each
   account, each with its reset time.
 - **Chat windows.** Open claude.ai for any account in its own window, with its own login.
@@ -252,10 +253,16 @@ Open **… > Auto-Switch Near a Limit**. This works in restart mode only (Side b
 
 The rules:
 
-- The current account must be at 90% or more of one limit (5-hour, weekly, or weekly per-model).
-- A different account must be at 80% or less on all its limits. The app picks the one with the most room.
-- The app uses only live numbers that are less than 15 minutes old. So the other accounts must be
-  signed in for live usage.
+- The current account must be at 95% or more of its 5-hour limit, or at 98% or more of a weekly limit
+  (all models, or one model).
+- If all these limits reset within 10 minutes, the app does not switch.
+- A different account must be at 80% or less of its 5-hour limit, and at 93% or less of each weekly limit.
+- If more than one account has room, the app divides what is left of the weekly limit (up to 98%) by the
+  hours until it resets. The highest value wins, because that account has the most to lose for each hour.
+  When values are almost equal, the account with the most 5-hour room wins.
+- The app uses only live numbers that are less than 15 minutes old. So all accounts must be signed in for
+  live usage. If claude.ai names a limit that the app cannot read, the app does not use that account.
+  A new kind of limit, which the app does not know, counts only above 93%.
 - The app waits 20 minutes between two questions or two switches.
 - Claude must be open. The app does not start Claude for an auto-switch.
 

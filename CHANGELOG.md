@@ -7,6 +7,18 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Auto-switch picks the next account by the reset times too, so that less of the weekly limits is lost.
+  It starts at 95% of the 5-hour limit or 98% of a weekly limit (before: 90% of any limit).
+  The next account must be at 80% or less of its 5-hour limit and 93% or less of each weekly limit
+  (before: 80% of every limit). The current account needs live numbers too.
+
+### Fixed
+
+- Auto-switch could go to an account with a full limit, if claude.ai named more than three limits or a
+  limit that the app could not read.
+
 ## [1.0.1] - 2026-11-25
 
 ### Fixed

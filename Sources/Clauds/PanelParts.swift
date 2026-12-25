@@ -126,7 +126,8 @@ struct AccountRow<MenuItems: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             if let usage, !usage.limits.isEmpty {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(usage.limits) { limit in
+                    // Three fit in a row. The decision for an auto-switch uses all of them.
+                    ForEach(usage.limits.prefix(3)) { limit in
                         LimitMeter(limit: limit)
                     }
                 }
@@ -279,6 +280,9 @@ struct Usage: Equatable {
     var sampledAt: Date
     /// True: live from claude.ai. False: from the file that the Claude app saves on this Mac.
     var isLive = false
+    /// False: claude.ai named a limit that the app could not read. Then the account can be full
+    /// although the numbers show room.
+    var isComplete = true
 
     /// "now", "12m ago", "3h ago", "2d ago".
     var age: String {

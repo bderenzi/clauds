@@ -273,12 +273,14 @@ final class AccountStore: ObservableObject {
 
     /// Runs after each live usage read. When the current account is near a limit and a different
     /// account has room, this asks (mode "ask") or switches (mode "auto").
+    /// The decisions "wait" and "no room" do nothing yet.
     /// Does nothing in Side by Side, during a switch, or while Claude is closed.
     func checkAutoSwitch() {
         guard !isDemo, autoSwitch != .off, !sideBySide, !isSwitching, isClaudeRunning,
               Date() >= autoSwitchPausedUntil,
               let current = activeAccount,
-              let plan = AutoSwitch.proposal(accounts: accounts, activeID: activeID, usage: usage)
+              case .switchTo(let plan) = AutoSwitch.decide(accounts: accounts, activeID: activeID,
+                                                         usage: usage, now: Date())
         else { return }
         autoSwitchPausedUntil = Date().addingTimeInterval(AutoSwitch.pause)
 
@@ -286,7 +288,7 @@ final class AccountStore: ObservableObject {
         if autoSwitch == .ask {
             guard Prompt.confirm(
                 title: "\(current.name) is near a limit",
-                message: "\(reason) \(plan.target.name) has more room (\(plan.targetPercent)% used).\n\nSwitch to \(plan.target.name)? Claude quits and opens again with that account. Running Claude Code sessions in the app stop.",
+                message: "\(reason) The best account to use next is \(plan.target.name). Its fullest limit is at \(plan.targetPercent)%.\n\nSwitch to \(plan.target.name)? Claude quits and opens again with that account. Running Claude Code sessions in the app stop.",
                 button: "Switch")
             else { return }
         }

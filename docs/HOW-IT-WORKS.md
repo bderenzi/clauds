@@ -123,6 +123,7 @@ round panel. macOS makes the shadow from that shape.
 | `PanelParts.swift` | The views in the panel, and the `Usage` model. |
 | `AccountStore.swift` | The account list, the switch, Side by Side, usage refresh. |
 | `AutoSwitch.swift` | The auto-switch rules: when to go to a different account, and to which one. |
+| `RotationCheck.swift` | The simulation behind `--rotation-check`. |
 | `SessionLinker.swift` | The session layouts, the owner record, the archive list. |
 | `LiveUsage.swift` | Live usage from claude.ai. |
 | `ChatWindows.swift` | One claude.ai window for each account, and the sign-in flow. |
@@ -141,5 +142,7 @@ Run the binary inside the app: `"Clauds.app/Contents/MacOS/Clauds" <hook>`.
 | `--render-icons <dir>` | Writes the icons (the build uses this). |
 | `--login-item [on\|off]` | Prints, or sets, the Start at Login state. |
 | `--show-panel` | Asks the running app to open its panel. |
+| `--auto-switch-check` | Tests the auto-switch rules with fixed numbers. |
+| `--rotation-check` | Simulates weeks of work, and compares the auto-switch rules with those of 1.0.1. |
 | `--link-sessions <data dir> <shared dir> [tag]` | Applies the shared layout to a data folder. |
 | `--unlink-sessions <data dir> <shared dir> [tag]` | Applies the separate layout to a data folder. |
