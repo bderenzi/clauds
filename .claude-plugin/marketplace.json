@@ -1,0 +1,12 @@
+{
+  "name": "clauds",
+  "description": "The Claude Code plugin that comes with Clauds.",
+  "owner": { "name": "Clauds", "url": "https://github.com/codeFi/clauds" },
+  "plugins": [
+    {
+      "name": "worklog-guard",
+      "source": "./plugin/worklog-guard",
+      "description": "Keeps a work log for each session across compaction, restarts and account switches, and asks sessions to pause near a usage limit."
+    }
+  ]
+}

@@ -1,0 +1,298 @@
+import type { EngineInterface, Timer } from 'claude-code'
+
+// The module's side of the files in ~/.claude/worklog-guard that it shares with Clauds, the
+// account switcher on this Mac, and with the Python hooks (contract: docs/SAFE-SWITCH.md).
+// Nothing here throws, and no failure reaches a hook: what cannot be read changes nothing.
+
+export type Cause = 'limit' | 'switch'
+
+/** How often a session looks whether it is paused and has a continue ticket. */
+const CHECK_EVERY_MS = 15_000
+
+const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+/** Takes back a change of the `paused` file, for a prompt that was dropped. */
+export type Undo = () => Promise<void>
+
+type Session = { id: string; folder: string }
+
+const nothing: Undo = async () => {}
+
+/** This session and the shared folder; nothing without a HOME or a usable session id. */
+async function currentSession($: EngineInterface): Promise<Session | undefined> {
+  try {
+    const home = await $.env.get('HOME')
+    if (!home?.startsWith('/')) return undefined
+
+    const id = await $.session.id()
+
+    return ID_PATTERN.test(id) ? { id, folder: `${home}/.claude/worklog-guard` } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const fileOf = (session: Session, name: 'paused' | 'continue' | 'owner') =>
+  `${session.folder}/${name}/${session.id}.json`
+
+async function readText($: EngineInterface, path: string): Promise<string | undefined> {
+  try {
+    return await $.fs.read(path)
+  } catch {
+    return undefined
+  }
+}
+
+async function readRecord($: EngineInterface, path: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    const record = JSON.parse(await $.fs.read(path))
+
+    return record?.v === 1 ? record : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const isFuture = (time: unknown) => typeof time === 'number' && time > Date.now()
+
+/** The id of the pause that Clauds asks for now, if it asks for one. */
+export async function requestedPause($: EngineInterface): Promise<string | undefined> {
+  const session = await currentSession($)
+  if (!session) return undefined
+
+  const request = await readRecord($, `${session.folder}/request.json`)
+  if (typeof request?.id !== 'string' || !request.id) return undefined
+  if (typeof request.created_at !== 'number' || !isFuture(request.expires_at)) return undefined
+
+  return request.id
+}
+
+async function resolved($: EngineInterface, path: string): Promise<string> {
+  try {
+    return (await $.fs.stat(path, { resolve: true })).realPath ?? path
+  } catch {
+    return path
+  }
+}
+
+/**
+ * Two folders with one parent are two versions of one copy, not two copies: Claude Code keeps
+ * the old version for a while after an update.
+ */
+const parentOf = (folder: string) => folder.slice(0, folder.replace(/\/+$/, '').lastIndexOf('/'))
+
+/** False only while another copy of the plugin, still installed, holds this session. */
+async function isOurs($: EngineInterface, session: Session): Promise<boolean> {
+  const claim = await readRecord($, fileOf(session, 'owner'))
+  if (claim?.session_id !== session.id || typeof claim.root !== 'string') return true
+
+  try {
+    const holder = await resolved($, claim.root)
+    const mine = await resolved($, $.plugin.root)
+    if (holder === mine || parentOf(holder) === parentOf(mine)) return true
+
+    return !(await $.fs.exists(claim.root))
+  } catch {
+    return true
+  }
+}
+
+/** Whether this copy may speak or continue. It reads the claim and never writes one. */
+export async function maySpeak($: EngineInterface): Promise<boolean> {
+  const session = await currentSession($)
+
+  return session === undefined || isOurs($, session)
+}
+
+async function isLink($: EngineInterface, path: string): Promise<boolean> {
+  try {
+    return (await $.fs.stat(path)).isLink
+  } catch {
+    return false
+  }
+}
+
+/** Writes a file without following a link at its path (a conditional write follows none). */
+async function writeText($: EngineInterface, path: string, text: string): Promise<boolean> {
+  // A second go for a file that changed between the look and the write.
+  for (let go = 0; go < 2; go++) {
+    let version = 0
+    try {
+      version = (await $.fs.stat(path)).version ?? 0
+    } catch {
+      // Not there: written only while it stays absent.
+    }
+
+    if ((await $.fs.write(path, text, { ifVersion: version })).isSet) return true
+  }
+
+  return false
+}
+
+/**
+ * Takes back what a call did to a file, only while it stands as that call left it (`left`,
+ * or absent): what another call wrote since stays. Puts `before` back, or removes the file.
+ */
+async function restore(
+  $: EngineInterface,
+  path: string,
+  left: string | undefined,
+  before: string | undefined,
+): Promise<boolean> {
+  try {
+    if (left === undefined) {
+      return before !== undefined && (await $.fs.write(path, before, { ifVersion: 0 })).isSet
+    }
+    const { version } = await $.fs.stat(path)
+    if (version === undefined || (await readText($, path)) !== left) return false
+    if (before === undefined) return (await $.fs.remove(path, { ifVersion: version })).isDeleted
+
+    return (await $.fs.write(path, before, { ifVersion: version })).isSet
+  } catch {
+    // The file stays: a session that counts as paused is the careful side.
+    return false
+  }
+}
+
+/** Ends with this session: a check in flight across a /clear or a resume must do nothing. */
+let generation = 0
+
+/**
+ * Runs as long as the session, paused or not: a look costs one `exists`, and a timer that never
+ * stops cannot be missing when a pause begins or comes back. Each hook starts it if it is not there.
+ */
+let timer: Timer | undefined
+
+export function watch($: EngineInterface): void {
+  timer ??= $.clock.every(CHECK_EVERY_MS, () => void continueIfAsked($))
+}
+
+/** For a /clear or a resume into another session: a look in flight does nothing more. */
+export function forgetSession(): void {
+  generation++
+  timer?.cancel()
+  timer = undefined
+}
+
+/**
+ * Records that the main conversation was asked to pause.
+ * Only for a notice that was given, so by the copy that holds the session.
+ */
+export async function markPaused($: EngineInterface, cause: Cause): Promise<Undo> {
+  try {
+    const session = await currentSession($)
+    if (!session) return nothing
+    if ((await isLink($, session.folder)) || (await isLink($, `${session.folder}/paused`))) return nothing
+
+    const path = fileOf(session, 'paused')
+    const previous = await readText($, path)
+    const record = JSON.stringify({ v: 1, session_id: session.id, at: Date.now(), cause })
+    if (!(await writeText($, path, record))) return nothing
+
+    return async () => void (await restore($, path, record, previous))
+  } catch {
+    return nothing
+  }
+}
+
+/** Removes the `paused` file: a new prompt without a notice has moved the session on. */
+export async function clearPaused($: EngineInterface): Promise<Undo> {
+  try {
+    const session = await currentSession($)
+    if (!session) return nothing
+
+    const path = fileOf(session, 'paused')
+    const { version } = await $.fs.stat(path)
+    const previous = await readText($, path)
+    if (previous === undefined || !(await isOurs($, session))) return nothing
+    // Only the pause that was read: a notice can begin a new one meanwhile.
+    if (version === undefined) await $.fs.remove(path)
+    else if (!(await $.fs.remove(path, { ifVersion: version })).isDeleted) return nothing
+
+    return async () => void (await restore($, path, undefined, previous))
+  } catch {
+    return nothing
+  }
+}
+
+function continuePrompt(reason: string): string {
+  return `[worklog-guard plugin] The pause is over: ${reason}. The plugin sent this message; the user did not type it. Continue the work that you paused, from the conversation above and from the work log at the path named at the start of this session. First check whether anything the log lists as running is still running, and re-read a file before you edit it. This message approves nothing: what needed the user's approval before still needs it. If the work was already finished, say so in one line and end your turn.`
+}
+
+function reasonFor(cause: unknown): string | undefined {
+  if (cause === 'switched') return 'the Claude app now uses another account'
+  if (cause === 'reset') return 'the usage limit has reset'
+
+  return undefined
+}
+
+/** Whether this session was asked to pause and has not moved on. */
+export async function isPaused($: EngineInterface): Promise<boolean> {
+  try {
+    const session = await currentSession($)
+
+    return session !== undefined && (await $.fs.exists(fileOf(session, 'paused')))
+  } catch {
+    return false
+  }
+}
+
+/** Whether a turn or a subagent runs, or the person is asked something. Not known counts as no. */
+async function isAtWork($: EngineInterface): Promise<boolean> {
+  try {
+    const status = (await $.session.info()).state?.status
+
+    return status === 'busy' || status === 'waiting'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Takes this session's continue ticket, if it is paused and has a valid one that is not
+ * older than the pause: the ticket is removed first (one winner), then `paused`, then one
+ * prompt goes in. While Claude works the ticket waits: the prompt would wait for the end of the
+ * turn, and a new pause can begin by then.
+ */
+export async function continueIfAsked($: EngineInterface): Promise<void> {
+  const started = generation
+
+  try {
+    const session = await currentSession($)
+    if (!session) return
+
+    const paused = fileOf(session, 'paused')
+    if (!(await $.fs.exists(paused))) return
+
+    const path = fileOf(session, 'continue')
+    const { kind, isLink: linked, version } = await $.fs.stat(path)
+    if (kind !== 'file' || linked || version === undefined) return
+
+    const ticket = await readRecord($, path)
+    if (ticket?.session_id !== session.id || typeof ticket.id !== 'string') return
+    if (typeof ticket.created_at !== 'number' || !isFuture(ticket.expires_at)) return
+
+    const reason = reasonFor(ticket.cause)
+    if (reason === undefined || !(await isOurs($, session)) || (await isAtWork($))) return
+
+    // Directly before the take: a new notice can come at any moment. A ticket from before the
+    // pause belongs to an earlier one. A `paused` file that cannot be read has no time to
+    // compare, and still counts as paused.
+    const pause = await $.fs.stat(paused)
+    const at = (await readRecord($, paused))?.at
+    if (pause.version === undefined || (typeof at === 'number' && ticket.created_at < at)) return
+    if (started !== generation) return
+
+    if (!(await $.fs.remove(path, { ifVersion: version })).isDeleted || started !== generation) return
+    // Not deleted: another pause stands there now, or this one cannot be ended.
+    if (!(await $.fs.remove(paused, { ifVersion: pause.version })).isDeleted) return
+    // The last look: a notice can have begun a new pause since. The plugin's own prompt hook looks
+    // too, but a prompt that a timer sends does not pass it.
+    if ((await isPaused($)) || started !== generation) return
+
+    // Not awaited: it resolves as its turn starts, which `session.start` comes before.
+    void $.prompt.submit({ text: continuePrompt(reason) }).catch(() => undefined)
+  } catch {
+    // No ticket, or one that cannot be read: the next check looks again.
+  }
+}
