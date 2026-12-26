@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="450" alt="A short tour of the Clauds panel">
+  <img src="docs/images/film.webp" width="900" alt="A film of Clauds: the 5-hour limit fills up, Clauds suggests the next account, the sessions save their work, Claude opens with that account, and the sessions continue">
 </p>
 
 > [!IMPORTANT]
@@ -54,16 +54,22 @@ is signed out.
 ## Features
 
 - **One-click switch.** Click an account in the menu bar. Claude opens again with that account.
+- **No lost work.** Before a switch, the app looks at your open Code sessions. It asks them to save a work
+  log and to pause, waits until they are ready, and continues them after the switch.
+- **The next account.** The app names the best account to go to: one that has room, and whose unused weekly
+  limit would be lost first. If no account has room, you see which one is back first.
+- **Off, Ask, or Always.** Near a limit, the app does nothing, asks you, or switches by itself. You set at which
+  part of the 5-hour limit this starts.
+- **Live usage.** See the 5-hour limit, the weekly limit, and the weekly per-model limit of each account, with
+  the reset times, and the day on which each week starts again.
+- **An icon that shows your usage.** A star goes around the cloud in the menu bar as your 5-hour limit fills up.
 - **Side by Side.** Run one Claude copy for each account, all at the same time. No restart.
 - **Shared Code sessions.** Continue the same Code session from a different account. There are no
   copies: all accounts use the same session files.
 - **Session owners.** The app records which account made each session. In Side by Side, each
   account sees only its own sessions (unless you turn on sharing there, which is risky).
-- **Auto-switch near a limit.** When the current account is near a limit, the app goes to an account that
-  has room. It picks the account so that less of your weekly limits is lost at their resets. It asks
-  first, or switches by itself. Off by default.
-- **Live usage.** See the 5-hour limit, the weekly limit, and the weekly per-model limit for each
-  account, each with its reset time.
+- **Work log plugin.** The app comes with [worklog-guard](plugin/worklog-guard/README.md), a plugin for Claude
+  Code. It keeps a work log of each session, also when Claude shortens a long conversation.
 - **Chat windows.** Open claude.ai for any account in its own window, with its own login.
 - **Start at Login.**
 - **Self-update.** The app tells you when a new version is ready, shows what is new, and installs
@@ -76,7 +82,7 @@ is signed out.
 
 | Restart mode | Side by Side |
 | --- | --- |
-| <img src="docs/images/panel-dark.png" width="380" alt="The panel in dark mode: one current account and two saved accounts"> | <img src="docs/images/side-by-side-dark.png" width="380" alt="The panel in dark mode with Side by Side on: two open accounts"> |
+| <img src="docs/images/panel-dark.png" width="380" alt="The panel in dark mode: the current account with its limits, two other accounts, and the settings"> | <img src="docs/images/side-by-side-dark.png" width="380" alt="The panel in dark mode with Side by Side on: two open accounts"> |
 | <img src="docs/images/panel-light.png" width="380" alt="The panel in light mode"> | <img src="docs/images/side-by-side-light.png" width="380" alt="The panel in light mode with Side by Side on"> |
 
 The pictures use fake accounts. The app makes them itself with `--render-demo`.
@@ -93,7 +99,7 @@ There are two ways. Use only one.
 
 ### Way 1: download the app
 
-1. Download `Clauds-1.0.0.dmg` from the
+1. Download `Clauds-2.0.0.dmg` from the
    [latest release](https://github.com/codeFi/clauds/releases/latest).
 2. Open the file. Drag **Clauds** to the **Applications** folder.
 3. Open **Clauds** from Applications.
@@ -118,7 +124,7 @@ What this means for you:
   (Way 2). The result is the same app.
 - Each release lists the SHA-256 checksum of the file. Compare it to make sure that the download is
   the file that was published:
-  `shasum -a 256 ~/Downloads/Clauds-1.0.0.dmg`
+  `shasum -a 256 ~/Downloads/Clauds-2.0.0.dmg`
 
 To permit the app, one time:
 
@@ -158,8 +164,8 @@ The app updates itself.
   looks one time each day.
 - When a new version is ready, a window shows the release notes and three buttons:
   **Skip This Version**, **Remind Me Later**, and **Install Update**. Nothing installs without your click.
-- To look now: **… > Check for Updates…**. To turn the automatic check off:
-  **… > Check for Updates Automatically**.
+- To look now, use **Check for Updates…** in the gear menu. To turn the automatic check off, use
+  **Check for Updates Automatically** there.
 - An update keeps your accounts and logins.
 - After an update, macOS does not show the "not notarized" warning again.
 
@@ -185,12 +191,15 @@ An update replaces your build with the release build.
 
 1. Open the Claude desktop app and sign in to your first account, as usual.
 2. Open Clauds. At the first start, it asks if it can start at login. Choose what you want.
+   Then it offers the work log plugin: with **Install for Me**, your Code sessions save their work before a
+   switch. Read [The work log plugin](#the-work-log-plugin) first if you want to know more.
    Then click the Clauds icon in the menu bar.
 3. Click **Save Current Claude Login as Account…** and give it a name. No files move.
-4. Click **Add Account** and give the second account a name.
+4. Click **Add account** and give the second account a name.
 5. A sign-in window opens. Sign in to the second account there. This login is for the live usage
    numbers and the chat window. The window closes by itself when the login is good.
-6. Claude opens for the new account. Sign in there too. This login is for the Claude app.
+6. Click the new account in the list. Claude opens again for it. Sign in there too. This login is for the
+   Claude app. With **Side by Side** on, Claude opens for the new account by itself.
 
 You do steps 5 and 6 one time for each account. After that, both logins stay.
 
@@ -202,13 +211,39 @@ You do steps 5 and 6 one time for each account. After that, both logins stay.
 
 ### Switch accounts (restart mode)
 
-Click an account. Claude quits, and opens again with that account. This takes some seconds.
+Click an account in the list, or click **Switch** next to the suggested account. Claude quits, and opens again
+with that account. This takes some seconds.
 
-Running Code sessions stop when Claude quits. Finish or pause your work first.
+A quit of Claude stops its running Code sessions. So the app looks at them first:
+
+| Your sessions | What the app does |
+| --- | --- |
+| All are ready | It asks one time, then switches. |
+| One or more still work | It asks what to do: **Save and Switch**, **Switch Now**, or **Cancel**. |
+
+- **Save and Switch** asks each session to save its work log and to pause. The app switches when all of them are
+  ready. Background work can need 5 minutes or more to stop. After the switch, the sessions continue by
+  themselves.
+- **Switch Now** switches at once. Work that is not saved stops.
+- While the app waits, the panel has the buttons **Switch Now** and **Cancel**. After 10 minutes, the app asks you
+  again. It never quits Claude in the middle of work by itself.
+
+**Save and Switch** needs [the work log plugin](#the-work-log-plugin) and **Share Code sessions**. Chats in the
+Claude app are not Code sessions: the app does not see them, and a switch quits them.
+
+### The next account
+
+The card of the current account ends with one line:
+
+- **Next** names the account that has room now, and whose unused weekly limit would be lost first. Use your
+  accounts in this order, and you get the most out of all of them.
+- **First back** shows if no other account has room. It says which one can work again first, and when.
+
+**When each week starts again** shows the day on which each account gets its full weekly limit back.
 
 ### Side by Side
 
-Turn on **Side by Side (no restart)**.
+Turn on **Side by Side**.
 
 - Each account gets its own Claude copy. All copies can be open at the same time.
 - A click on an account brings its copy to the front, or starts it.
@@ -219,11 +254,11 @@ When you turn this switch on or off, all Claude copies quit one time.
 
 ### Share Code sessions
 
-Turn on **Share Code Sessions**.
+Turn on **Share Code sessions**.
 
 - All accounts in the same organization see the same Code sessions.
 - You can start a session with one account and continue it with a different account.
-- For a new account: sign in, then use **… > Share Code Sessions Now (Restarts Claude)** one time.
+- For a new account: sign in, then use **Share Code Sessions Now (Restarts Claude)** in the gear menu one time.
 
 #### Share Code sessions in Side by Side (risky)
 
@@ -241,22 +276,29 @@ Rule to stay safe: work on one session in one account at a time.
 
 The conversation text of each session is in `~/.claude/projects`. The app does not change those files.
 
-### Auto-switch near a limit
+### Near a limit: Off, Ask, or Always
 
-Open **… > Auto-Switch Near a Limit**. This works in restart mode only (Side by Side off).
+This setting is in the panel, next to **Near a limit**. It works in restart mode only (Side by Side off), and it
+needs **Share Code sessions**, because the next account must see the same sessions.
 
 | Choice | What the app does |
 | --- | --- |
-| **Off** | Nothing. This is the default. |
-| **Ask Me First** | Shows a question. You click **Switch** or **Cancel**. |
-| **Switch Automatically** | Switches without a question. |
+| **Off** | Nothing. |
+| **Ask** | Shows a question. You click **Switch Once**, **Always Switch**, or **Not Now**. This is the choice of a new installation. |
+| **Always** | Switches without a question, when your sessions are ready. |
+
+In each case, sessions with [the work log plugin](#the-work-log-plugin) save their work and pause near a limit.
+
+**Pause at** sets the part of the 5-hour limit at which this starts. It is 95% if you change nothing. With a lower
+number, your sessions have more time to save their work. The weekly limits always count from 98%.
 
 The rules:
 
-- The current account must be at 95% or more of its 5-hour limit, or at 98% or more of a weekly limit
-  (all models, or one model).
+- The current account must be at your **Pause at** number or more of its 5-hour limit, or at 98% or more of a
+  weekly limit (all models, or one model).
 - If all these limits reset within 10 minutes, the app does not switch.
-- A different account must be at 80% or less of its 5-hour limit, and at 93% or less of each weekly limit.
+- A different account must be at 80% or less of its 5-hour limit, and at 93% or less of each weekly limit. If your
+  **Pause at** number is less than 95%, the 80% become 15 points less than your number.
 - If more than one account has room, the app divides what is left of the weekly limit (up to 98%) by the
   hours until it resets. The highest value wins, because that account has the most to lose for each hour.
   When values are almost equal, the account with the most 5-hour room wins.
@@ -265,45 +307,86 @@ The rules:
   A new kind of limit, which the app does not know, counts only above 93%.
 - The app waits 20 minutes between two questions or two switches.
 - Claude must be open. The app does not start Claude for an auto-switch.
+- If no account has room, your sessions stay paused. With **Always**, they continue after the reset.
 
-A switch quits Claude. Running Code sessions in the app stop. With **Switch Automatically**, this
-can happen in the middle of your work. Use **Ask Me First** if that is a problem.
+> [!NOTE]
+> Anthropic's terms do not say if automatic switching is allowed. Anthropic could restrict an account. Use only
+> accounts that are yours, and choose **Off** or **Ask** if you are not sure.
+
+### The work log plugin
+
+[worklog-guard](plugin/worklog-guard/README.md) is a free plugin for Claude Code. It is in the app, and the source is
+in this repository. In each Code session, it asks Claude to write down the goal, the state, the decisions, and the
+next steps:
+
+- near a usage limit,
+- before an account switch,
+- before Claude shortens a long conversation.
+
+After a switch, the session reads its log and continues. This saves tokens too, because Claude does not have to find
+out everything again.
+
+| You want it for | What to do |
+| --- | --- |
+| Yourself, with all accounts on this Mac | The gear menu, then **Work Log Plugin…**, then **Install for Me**. |
+| All members of an organization | The same window, then **For My Organization…**. You upload one file on claude.ai. You need the Owner role. |
+
+Without the plugin, the app can still switch, but it cannot ask your sessions to save. Then it never switches by
+itself while a Code session is open. It asks you first.
 
 ### Usage numbers
 
-Each account card shows three limits:
+The card of the current account shows all its limits. The list of the other accounts has one column for each limit:
 
-| Label | Limit | Reset text |
-| --- | --- | --- |
-| `5h` | The 5-hour limit | Time left, for example `1h 03m left` |
-| `Week` | The weekly limit for all models | Day and time, for example `Thu 14:00` |
-| `<Model> wk` | The weekly limit for one model | Day and time |
+| Label | Limit |
+| --- | --- |
+| **5 h** | The 5-hour limit |
+| **Week** | The weekly limit for all models |
+| **Fable**, for example | The weekly limit for one model |
 
-- Green is below 60%. Orange is 60% to 84%. Red is 85% or more.
-- Put the pointer on a limit to see its full name and its exact reset time.
+- Orange means almost full: 80% or more. Red means full: 95% or more.
+- For the 5-hour limit, your **Pause at** number is the start of red. Orange starts at 80%, or 15 points below
+  your number if that is less.
+- Under the name of an account you see **Ready**, **Almost full**, **Full**, or when it is back.
+- Put the pointer on an account to see all its limits with their exact reset times.
 - The numbers refresh every 2 minutes.
-- If an account is not signed in for live usage, the card says so. Use **… > Sign In for Live Usage…**
-  on that account.
+- If an account is not signed in for live usage, its card says so. Use **Sign In for Live Usage…** in the menu of that
+  account.
 
-### The account menu (… on a card)
+### The menu bar icon
+
+| Icon | Meaning |
+| --- | --- |
+| <img src="docs/images/menubar-25.png" width="48" alt="Cloud with the star at the top left"> | The star shows how much of your 5-hour limit is used. It starts at the bottom left and goes around with the clock. Here: 25%. |
+| <img src="docs/images/menubar-75.png" width="48" alt="Cloud with the star at the bottom right"> | 75% of the 5-hour limit is used. |
+| <img src="docs/images/menubar-reached.png" width="48" alt="Solid cloud with an exclamation mark"> | A limit is reached. |
+| <img src="docs/images/menubar-resting.png" width="48" alt="Cloud without a reading"> | The usage is not known, or Side by Side is on. |
+
+During a switch, the star goes around until Claude is open again.
+
+### The account menu
+
+Point at an account and click **…**, or right-click the account.
 
 | Item | What it does |
 | --- | --- |
-| Sign In for Live Usage… | Opens the sign-in window. Shown only when the login is missing. |
+| Load Usage Again | Reads the numbers again. Shown only after a failed read. |
+| Sign In for Live Usage… | Opens the sign-in window. Shown only when the login is missing or a read failed. |
 | Open Chats in Window | Opens claude.ai for this account in its own window. |
 | New Chat in Window | Opens a new chat for this account. |
 | Rename… / Set Email… | Changes the text on the card. The email is only a label. |
 | Move Up / Move Down | Changes the order. |
 | Remove… | Moves the account's Claude data to the Trash. Its sessions go to the shared pool first. |
 
-### The app menu (… at the bottom)
+### The gear menu
 
 | Item | What it does |
 | --- | --- |
 | Share Code Sessions Now (Restarts Claude) | Links the session folders now. |
+| Start at Login | Starts Clauds when you log in to the Mac. The app asks one time, at the first start. It does not turn this on without your yes. |
+| Work Log Plugin… | Shows if the plugin is installed, and installs or updates it. |
 | Check for Updates… | Looks for a new version now, and shows the result. |
 | Check for Updates Automatically | On: the app looks one time each day. |
-| Start at Login | Starts Clauds when you log in to the Mac. The app asks one time, at the first start. It does not turn this on without your yes. |
 | Show Saved Accounts in Finder | Opens the folder with the saved account data. |
 | Open Claude | Opens the Claude app. |
 | About Clauds | Shows the version, the license, and the project link. |
@@ -312,10 +395,14 @@ Each account card shows three limits:
 ## Privacy and security
 
 - **Everything stays on your Mac.** There is no server, no account, no analytics, and no telemetry.
-- **Two network uses.** The app contacts `claude.ai`, through the macOS web view, for the chat
+- **Few network uses.** The app contacts `claude.ai`, through the macOS web view, for the chat
   windows and the live usage numbers. And it contacts GitHub (`raw.githubusercontent.com` and
   `github.com`) to look for updates and to download them. The update check sends no data about
   you or your accounts. You can turn it off.
+- **Claude's own program.** When Clauds starts, and when you click **Work Log Plugin…**, it can start the `claude`
+  program of the Claude app to see if the work log plugin is there. If an offer has to wait, Clauds looks again when
+  the panel closes. If you say yes to the offer, the same program installs the plugin from a folder on your Mac.
+  Clauds tells the program not to send usage reports. The program is from Anthropic, and it can contact Anthropic.
 - **Signed updates.** The app installs an update only if its signature is valid.
 - **No secrets are read.** The app moves whole Claude data folders. It does not open, copy, or store
   passwords, tokens, or cookies, and it does not read the encrypted login store of the Claude app.
@@ -323,7 +410,10 @@ Each account card shows three limits:
 - **Nothing is deleted.** When two versions of a session file exist, the newer one wins and the
   older one is kept in a `_conflicts` folder.
 - **No sandbox.** The app must rename folders in `~/Library/Application Support`, so it cannot run
-  in the App Sandbox. Read the code before you run it. It is about 2,500 lines.
+  in the App Sandbox. Read the code before you run it.
+- **Files for the plugin.** The app and the plugin talk through small files in `~/.claude/worklog-guard`. They hold
+  session ids, states, times, your **Pause at** number, and the folder of the plugin. They hold no account names, no emails, and no text from a session. The work logs
+  are in `~/.claude/worklogs`. They hold what Claude wrote about your work, and they stay on your Mac.
 
 To report a security problem, read [SECURITY.md](SECURITY.md).
 
@@ -353,17 +443,24 @@ Close Claude yourself (Cmd+Q in each copy), then click the account again.
 Quit that copy and click the account again. If it stays blank, turn Side by Side off and on.
 
 **The card shows old numbers, or "Sign in for live usage".**
-Use **… > Sign In for Live Usage…** on that account. The window closes by itself after the login.
+Use **Sign In for Live Usage…** in the menu of that account. The window closes by itself after the login.
 
 **The session list looks wrong after a mode change.**
 Quit and open that Claude copy. Claude reads the session list only at start.
+
+**The panel says that the app waits, and nothing happens.**
+A session still works, or a background command in it still runs. Open the session to see it. **Switch Now** in the
+panel does not wait. If work is not saved, it asks you first.
+
+**A session does not continue after a switch.**
+Open the session and write "continue". Its work log is saved, and Claude reads it.
 
 **"Start at Login" does not stay on.**
 Open System Settings > General > Login Items, and permit Clauds. The switch works only
 for the copy in `/Applications`.
 
 **I want to see what the app saved.**
-Use **… > Show Saved Accounts in Finder**, or open `~/Library/Application Support/Clauds`.
+Use **Show Saved Accounts in Finder** in the gear menu, or open `~/Library/Application Support/Clauds`.
 
 **Something went wrong with session files.**
 Stop. Do not delete anything. Older versions are in
@@ -376,10 +473,13 @@ Do these steps in this order. They put the session files back in the Claude fold
 goes away.
 
 1. Turn off **Side by Side**.
-2. Turn off **Share Code Sessions**. Each account gets its own session files back.
+2. Turn off **Share Code sessions**. Each account gets its own session files back.
 3. Click the account that you want to keep in the Claude app. It becomes the current account.
-4. Turn off **… > Start at Login**.
+4. Turn off **Start at Login** in the gear menu.
 5. Quit Clauds and move `/Applications/Clauds.app` to the Trash.
+6. If you installed the plugin with Clauds and do not want it any more, write `/plugin uninstall worklog-guard@clauds` in
+   Claude Code. Your work logs stay in `~/.claude/worklogs`. If you keep the plugin, also keep the folder
+   `~/Library/Application Support/Clauds/plugin`: Claude Code reads the plugin there.
 
 The folder `~/Library/Application Support/Clauds` still holds the saved data of your
 other accounts, and sessions that no account owns. Make a backup of it before you delete it:
@@ -409,10 +509,13 @@ swift build -c release     # compile only
 
 - The version number is in [`VERSION`](VERSION).
 - The app draws its own icon. The build also makes a layered icon from
-  [`Resources/AppIcon.icon`](Resources/AppIcon.icon), so that macOS 26 and later keep the amber
+  [`Resources/AppIcon.icon`](Resources/AppIcon.icon), so that macOS 26 and later show the icon with its own
   background. This step needs Xcode 26 or later. Without it, the app uses the plain icon.
 - To make the README pictures again:
-  `.build/release/Clauds --render-demo docs/images`
+  `.build/release/Clauds --render-demo docs/images`. How to make the film is at the top of
+  [`Film.swift`](Sources/Clauds/Film.swift).
+- The plugin is in [`plugin/worklog-guard`](plugin/worklog-guard). `build.sh` puts it into the app. The rules between the
+  app and the plugin are in [docs/SAFE-SWITCH.md](docs/SAFE-SWITCH.md).
 - The command line hooks for tests are in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#command-line-hooks).
 
 Make a backup before you test changes to the switch or the session code:

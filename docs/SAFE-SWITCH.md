@@ -32,9 +32,27 @@ read, that has a different `v`, or whose name does not match the id inside it.
 | `request.json` | Clauds | plugin, module | `id`, `created_at`, `expires_at` |
 | `continue/<session id>.json` | Clauds | plugin, module | `session_id`, `id`, `created_at`, `expires_at`, `cause`: `switched` or `reset` |
 | `owner/<session id>.json` | plugin, Python hooks | plugin | `session_id`, `root` (folder of the plugin copy), `at` |
+| `settings.json` | Clauds | plugin, Clauds | `five_hour_stop`: a whole number from 50 to 99 |
 
 The module writes with the plugin interface, which has no rename. A reader that finds an incomplete
 `paused` file treats the session as paused.
+
+### The limit that the user sets
+
+`five_hour_stop` in `settings.json` is the percent of the 5-hour limit at which sessions pause and Clauds
+looks for the next account. In this page, "the stop" is this number. Without the file, or with a value that
+is not valid, the stop is 95. The weekly stop is always 98.
+
+- The user sets it in the panel ("Pause at"). Clauds keeps it in `accounts.json` and writes it to
+  `settings.json` at each change and at its start. If Clauds has no value and the file has a valid one, Clauds
+  takes it over, and writes the file again in its own form. If the file cannot be written, the old value stays.
+  So both parts use the same number.
+- If you write the file by hand, write plain JSON in UTF-8: the two keys, each one time. Clauds does not read
+  some unusual files that the plugin reads, for example a file of more than 64 KB. Then the panel shows 95 until
+  you choose a number there.
+- The plugin reads the file at each check, so a change counts at once in open sessions. A lower value gives the
+  notice at the next tool call or typed prompt. A higher value takes back no notice, and a change alone never
+  gives a second notice in the same window.
 
 ## Session states
 
@@ -58,7 +76,8 @@ How the plugin sets the state, for the main conversation only:
 - `Stop`: `background` if `background_tasks` or `session_crons` has an entry, or if `background_tasks` is
   missing. Then, if a `paused` file exists and the work log is not newer than its `at`: the first time,
   the hook blocks the stop once and asks for the log; the second time, the state is `unsaved`. In all
-  other cases `ready`.
+  other cases `ready`. If the log of a pause starts with the line `NOTHING TO CONTINUE`, the hook also removes
+  the `paused` file (see below).
 - `StopFailure`: `failed`.
 - `SessionEnd`: the status file is removed. The `paused` file stays.
 
@@ -68,8 +87,15 @@ Status, paused, and owner files older than 14 days are pruned.
 
 The module gives a pause notice once for each loop (the main conversation, or one subagent) and cause:
 
-- at 95% of the 5-hour limit or 98% of the weekly limit, as before;
-- when `request.json` is valid, not expired, and its `id` was not announced to this loop.
+- at the stop of the 5-hour limit or 98% of the weekly limit;
+- when `request.json` is valid, not expired, and its `id` was not announced to this loop. Only sessions of the
+  desktop app hear a switch request (`CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`), because a switch does not stop
+  a session in a terminal.
+
+If a switch request reaches a loop whose limit pause still stands, the notice is short and names only what is
+new. The `paused` file gets the cause `switch` but keeps its `at`, so a log that was written after the first notice
+counts. If a limit is reached while a pause for a switch stands, there is no second notice, and the limit does
+not count as told. When a new prompt of the user moves the session on, the next notice is the full one again.
 
 Stopping takes time. A subagent hears the notice at its next tool call, and it can need up to 5 minutes from
 then to hand back. The notice gives it that time, and it asks the main conversation to end its turn without
@@ -80,6 +106,12 @@ When the main conversation gets a notice, the module writes the `paused` file. W
 starts a turn without a notice, the module removes it first: the user has moved on. A message that the
 running turn reads, a slash command, and a message that a machine delivers do not end the pause. A message
 that comes too late for the running turn starts its own turn, so it does end the pause.
+
+A pause can also end with the turn. If nothing is left to do, or only an answer of the user is missing, the
+notice asks Claude to make the first line of the work log exactly `NOTHING TO CONTINUE`. When the turn ends
+with such a log and nothing runs, the `Stop` hook removes the `paused` file and sets `ready`. Then no ticket
+continues the session, and no work starts that nobody needs. A pause that a new notice wrote in the meantime
+stays, and a log with a time in the future ends no pause.
 
 ## Continue
 
@@ -107,8 +139,8 @@ A Mac can have a personal copy and an organization copy. Only one copy works in 
   if the folder in the claim is gone.
 - The module does the same check when it has something to say, but it never writes a claim.
 
-Versions before 1.6.0 do not know this rule. Clauds does not offer the plugin when an organization copy
-exists.
+Versions before 1.6.0 do not know this rule. So Clauds installs no personal copy next to an organization copy
+that is older than 1.6.0.
 
 ## Clauds: which sessions are open
 
@@ -120,7 +152,8 @@ unknown session, and it is not ready. If the folder does not exist, there are no
 list still counts. If the folder is there but cannot be read, nothing is known.
 
 Claude Code also runs its own program for a search inside a shell command. A process that a session started,
-directly or through other processes, is a part of that session and not a session of its own.
+directly or through other processes, is a part of that session and not a session of its own. A process that
+Clauds itself started, to look for the plugin or to install it, is no session.
 
 - Only sessions of the desktop app count (`entrypoint` is `claude-desktop`). A switch does not stop a
   session in a terminal.
@@ -137,11 +170,11 @@ decision is Stay. A kind of limit that Clauds does not know counts as "could not
 that a new kind on claude.ai does not stop every switch. A limit after its reset time is empty, and its
 next reset time is not known.
 
-1. **Stay** if no limit of the current account is reached: 95% for the 5-hour limit, 98% for a weekly
-   limit, also one for a single model.
+1. **Stay** if no limit of the current account is reached: the stop for the 5-hour limit (95% if the user set
+   nothing), 98% for a weekly limit, also one for a single model.
 2. **Wait** if every reached limit resets within 10 minutes.
-3. **Candidates** are the other accounts at 80% or less of the 5-hour limit and 93% or less of every weekly
-   limit. An account that Claude never opened has no data folder and starts at the sign-in screen, so it is
+3. **Candidates** are the other accounts at 80% or less of the 5-hour limit (15 points below the stop, if that is
+   less) and 93% or less of every weekly limit. An account that Claude never opened has no data folder and starts at the sign-in screen, so it is
    not a candidate. The user can still switch to it by hand.
 4. **Switch** to the candidate whose weekly allowance would be lost soonest: the highest value of
    `(98 - weekly percent used) / hours until the weekly reset`. The hours are at least 1. Without a known
@@ -170,7 +203,7 @@ and the weekly allowance that was lost.
 | Waiting | Clauds looks at all open sessions every 5 seconds | All ready two times in a row: Switching. After 10 minutes, or at once if only sessions without a status are not ready: Question. The 10 minutes are two times the 5 minutes that a subagent can need to stop |
 | Question | Clauds names the number of sessions that are not ready, and why. If all are ready but the usage numbers are too old for a decision, it says that. It goes on looking and keeps the text true; when all are ready and the switch can start, the question closes by itself. Choices: Keep Waiting, Switch Now, Cancel | Waiting, Switching, or Watching |
 | Switching | Clauds checks one last time that all are ready, records the paused sessions, removes `request.json`, and quits Claude | Continuing |
-| Continuing | With Share Code Sessions, Clauds writes one ticket for each recorded session. It opens Claude, and opens each of these sessions with its `claude://` link. A ticket expires after 30 minutes | Watching |
+| Continuing | With Share Code sessions, Clauds writes one ticket for each recorded session. It opens Claude, and opens each of these sessions with its `claude://` link. A ticket expires after 30 minutes | Watching |
 
 - `request.json` is removed when the switch is canceled or not necessary any more, and always before the
   first ticket is written. If it stayed, a session that continues would be asked to pause again.
@@ -196,10 +229,10 @@ and the weekly allowance that was lost.
   Claude's folder has data that belongs to no saved account, the next switch moves it to its own folder in
   `Profiles` and tells the user. Nothing is deleted.
 - From the quit until the sessions are open again, Clauds refuses each other change of the folders: remove an
-  account, Side by Side, and Share Code Sessions. The mode of auto-switch cannot change either. If the user
+  account, Side by Side, and Share Code sessions. The mode of auto-switch cannot change either. If the user
   quits Clauds, or an update starts, while Clauds changes folders for any reason, Clauds first finishes that,
   for at most 2 minutes.
-- Before a change of Share Code Sessions or Side by Side, Clauds copies all session folders. Without a complete
+- Before a change of Share Code sessions or Side by Side, Clauds copies all session folders. Without a complete
   copy it changes nothing, and also not if `SharedSessions` or its owner record is locked. If the change fails,
   the copy takes the place of the folders, so that everything is exactly as before, and the old settings come
   back. What the failed change left goes to `SharedSessions/_conflicts/failed change`. Clauds opens Claude again
@@ -209,7 +242,7 @@ and the weekly allowance that was lost.
   sessions, and the copy stays on the disk.
 - Clauds always finishes its own check of the session folders first. If the user opens Claude during that time,
   during the quit, or during the copy, nothing changes, Claude stays open, and Clauds says so.
-- A question about Share Code Sessions says if Claude quits. If the user opens Claude while the question is on
+- A question about Share Code sessions says if Claude quits. If the user opens Claude while the question is on
   the screen, Clauds asks again after the yes, with a text that says so.
 - A question that Clauds shows without a click of the user does not take the keyboard. Return in a different
   app can never start a switch.
@@ -217,24 +250,24 @@ and the weekly allowance that was lost.
   the time in which the Mac is awake.
 - **Wait** decisions do not quit Claude. When the limit of the current account is reset, Clauds writes a
   ticket with the cause `reset` for each paused session, so that it continues without a switch. It does this
-  in two cases: in the mode Switch Automatically after a Wait decision, and for each kind of switch, also by
+  in two cases: in the mode Always after a Wait decision, and for each kind of switch, also by
   hand, when Clauds itself stopped waiting because no switch was necessary or possible any more, or when the
   switch failed. In the second case the sessions paused for a switch that did not happen, and they must not
   stay paused. This is possible because the account stays the same. If a failed switch leaves a different
-  account active, the sessions continue there only with Share Code Sessions. After a switch by
+  account active, the sessions continue there only with Share Code sessions. After a switch by
   hand it does not need usage numbers either: only a limit that is known to be reached holds the ticket back.
   After Cancel, and when the user selects the mode Off during a switch that Clauds started, Clauds writes no
   ticket.
-- In the mode Ask Me First, Clauds asks before the step Asking. The choices are Switch Once, Always Switch,
-  and Not Now. Always Switch turns on the mode Switch Automatically, after one more question that names what
+- In the mode Ask, Clauds asks before the step Asking. The choices are Switch Once, Always Switch,
+  and Not Now. Always Switch turns on the mode Always, after one more question that names what
   this means. If the user says no there, nothing changes and nothing is switched. If it is not known which
   sessions are open, or none of them has the plugin, none can be asked to save: the question says that their
   unfinished work stops, and Switch Once switches at once. A click does what the question on the screen said:
   if it said that Clauds asks the sessions to save, Switch Once always waits for them. In the mode Off, Clauds
-  does nothing. Only the user can turn on the automatic mode, and the menu can turn it off again.
-- A new installation starts in the mode Ask Me First. An installation that already has saved accounts keeps
+  does nothing. Only the user can turn on the mode Always, and the panel can turn it off again.
+- A new installation starts in the mode Ask. An installation that already has saved accounts keeps
   its mode, and Off if none was saved.
-- Auto-switch, so both Ask Me First and Switch Automatically, needs Share Code Sessions, because the next
+- Auto-switch, so both Ask and Always, needs Share Code sessions, because the next
   account must see the same sessions. If sharing is off and the user selects one of these modes, Clauds
   offers to turn sharing on, and selects the mode only if that worked. If the user turns sharing off, the
   mode becomes Off, and the question says that. A saved mode without sharing becomes Off at the start of
@@ -242,22 +275,27 @@ and the weekly allowance that was lost.
   is, also when sharing is turned off or was off at the start. A switch by hand works without sharing.
 - A switch by hand uses the same check. If all sessions are ready, Clauds asks as before. If not, the
   choices are: Save and Switch (the steps from Asking on, with the account that the user chose), Switch Now,
-  and Cancel. Save and Switch is not offered if no open session has the plugin, or without Share Code Sessions.
+  and Cancel. Save and Switch is not offered if no open session has the plugin, or without Share Code sessions.
   If Claude is closed, there is no question.
 
 ## Clauds: the offer to install the plugin
 
-At the first start, and once after an update that brings a newer plugin, Clauds shows an offer. It never
-installs without a yes, and after a no it does not ask again for the same version. The panel has a menu
-item for later.
+The plugin is inside the app, as a marketplace folder and as a zip. Clauds shows an offer at the first start,
+and once after an update that brings a newer plugin. It never installs without a yes. After a no it does not
+ask again for the same version. The gear menu always has the item "Work Log Plugin…".
 
-- **Personal:** the plugin is inside the app. Clauds copies it to
-  `~/Library/Application Support/Clauds/plugin`, adds that folder as a plugin marketplace, and installs the
-  plugin at user scope with the `claude` program that the Claude app brings. All accounts on the Mac share
-  this installation.
-- **Organization:** only an admin can install it for everyone. Clauds saves the zip and opens claude.ai,
-  where the admin uploads it.
-- If an organization copy already exists on this Mac, Clauds says that and offers nothing.
+- **Personal:** Clauds copies the folder to `~/Library/Application Support/Clauds/plugin`, adds it as the plugin
+  marketplace `clauds`, and installs the plugin at user scope. It does this with the `claude` program that the Claude
+  app downloads, after a check that Anthropic signed it. All accounts on the Mac share this installation.
+- **Organization:** only an owner can add it for everyone. Clauds shows the zip in the Finder and opens
+  claude.ai, where the owner uploads it.
+- If a copy from claude.ai exists on this Mac, the offer does not come by itself. The menu item says which
+  version is there. If some accounts do not have that copy, it can also install the personal copy, but only if
+  each copy from claude.ai is 1.6.0 or newer, because older versions do not know the rule for two copies.
+- The offer does not come while a switch runs or waits, or while a different question of Clauds is open. Then it
+  comes later.
+- An installation of the old app name, Claude Switcher, keeps its old data folder until a start while Claude is
+  closed. Until then Clauds installs nothing, because Claude Code reads the plugin at the path of that folder.
 
 ## Known limits
 
@@ -272,7 +310,7 @@ item for later.
   session does not continue by itself.
 - Clauds keeps only in memory that paused sessions must continue after a reset. If Clauds is quit before that,
   they stay paused until the user answers in them.
-- After a switch by hand without Share Code Sessions, the next account does not see the sessions of this one.
+- After a switch by hand without Share Code sessions, the next account does not see the sessions of this one.
   The question says that, but there is no question if Claude is closed. Paused sessions stay paused until the
   user answers in them.
 - A subagent that runs one long command hears the notice only when that command ends. Clauds waits for it, and

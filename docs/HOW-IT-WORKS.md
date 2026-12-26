@@ -8,11 +8,15 @@ contributors.
 | Path | What is in it |
 | --- | --- |
 | `~/Library/Application Support/Claude` | The data folder of the Claude desktop app. It holds the login of the main account. |
-| `~/Library/Application Support/Clauds/accounts.json` | The account list, the active account, and the two switches. |
+| `~/Library/Application Support/Clauds/accounts.json` | The account list, the active account, and the settings of the panel. |
 | `~/Library/Application Support/Clauds/Profiles/<id>` | The Claude data folder of each account that is not the main one. |
 | `~/Library/Application Support/Clauds/SharedSessions/orgs` | The pool of shared Code session files. |
 | `~/Library/Application Support/Clauds/SharedSessions/owners.json` | Which account made each Code session. |
-| `~/Library/Application Support/Clauds/SharedSessions/_conflicts` | Older versions of files that lost a "newer wins" decision. Nothing is deleted. |
+| `~/Library/Application Support/Clauds/SharedSessions/_conflicts` | Older versions of files that lost a "newer wins" decision, and what a failed change of the folders left (`failed change`). Nothing is deleted. |
+| `<session folder>.before-change` | A copy next to each session folder, during a change of Share Code sessions or Side by Side. The app removes it when the change is done. |
+| `~/Library/Application Support/Clauds/plugin` | The work log plugin, as Claude Code installs it from there. Only if you installed it with the app. |
+| `~/.claude/worklog-guard` | Small files between the app and the plugin. See [SAFE-SWITCH.md](SAFE-SWITCH.md#files). |
+| `~/Library/Application Support/Clauds/worklog-guard-<version>.zip` | The plugin as one file, for the upload to an organization. Only after **For My Organization…**. |
 | `~/Library/Application Support/Clauds/usage-debug.json` | The last raw usage answers, for problem finding. |
 | `~/Library/Application Support/Clauds/quit-debug.json` | How long the last quit of Claude took, for problem finding. Numbers only. |
 | `~/.claude/projects` | The conversation text of Code sessions. Claude owns this folder. All accounts use it. |
@@ -21,10 +25,14 @@ contributors.
 
 ### Restart mode (Side by Side off)
 
-1. The app asks Claude to quit and waits for its helper processes.
-2. It renames `Claude` to `Profiles/<old account>`.
-3. It renames `Profiles/<new account>` to `Claude`.
-4. It opens Claude again.
+1. The app looks at the open Code sessions. If one still works, it waits or asks you.
+2. It asks Claude to quit and waits for its helper processes.
+3. It renames `Claude` to `Profiles/<old account>`.
+4. It renames `Profiles/<new account>` to `Claude`.
+5. It opens Claude again, and the paused sessions continue.
+
+All rules of steps 1 and 5, and the way in which the app picks the next account, are in
+[SAFE-SWITCH.md](SAFE-SWITCH.md).
 
 A rename on the same disk is immediate and moves no data. If a step fails, the app renames the
 folders back.
@@ -41,14 +49,14 @@ folders back.
 Claude keeps the metadata of each Code session in
 `<data folder>/claude-code-sessions/<Claude account id>/<organization id>/local_<id>.json`.
 
-### Shared layout (Share Code Sessions on)
+### Shared layout (Share Code sessions on)
 
 - `claude-code-sessions/<Claude account id>` is a symlink to `SharedSessions/orgs`.
 - All accounts in the same organization see the same session files. There are no copies.
 - The symlink must be at the account level. Claude opens the organization folder in a way that
   refuses a symlink there, and saves fail with `ENOTDIR`.
 
-### Separate layout (Share Code Sessions off, and the default in Side by Side)
+### Separate layout (Share Code sessions off, and the default in Side by Side)
 
 - Each account has a real `claude-code-sessions/<Claude account id>` folder.
 - That folder holds only the sessions that the account owns. Forks that the account made are its own.
@@ -77,8 +85,9 @@ again from the `isArchived` mark in each session file of that folder.
 
 ## Data safety rules
 
-1. **One live file for each session.** Session files move between the pool and the owner's folder.
-   They are not copied.
+1. **One live file for each session.** Session files move between the pool and the owner's folder. The only
+   copy is the one that the app makes before a change of the folders, and it is not live. If the change fails, the
+   copy takes the place of the folders, so that everything is as before.
 2. **Nothing is deleted.** Same name, different content: the newer file wins, and the older one goes
    to `SharedSessions/_conflicts/<label>/<time>_<name>`.
 3. **A folder is removed only when it is empty.**
@@ -112,24 +121,41 @@ Claude app. That is why a new account needs two sign-ins.
 ## The panel
 
 `PanelController` makes a menu bar item and a borderless, clear window. `PanelChrome` draws the
-round panel. macOS makes the shadow from that shape.
+round panel and its shadow. The panel is never higher than the screen: first the list of the other accounts gets
+lower and scrolls, then the whole panel scrolls.
+
+`PanelFacts` has all decisions about what the panel says ("Ready", "Back in 1h 05m", the colors of the accounts, the
+week line). It has no views, so `--auto-switch-check` can test it.
 
 ## Source files
 
 | File | Job |
 | --- | --- |
 | `App.swift` | Start, command line hooks, the panel content, the actions, the About window. |
-| `PanelController.swift` | The menu bar icon and the panel window. |
-| `PanelParts.swift` | The views in the panel, and the `Usage` model. |
+| `PanelController.swift` | The menu bar item and the panel window. |
+| `MenuBarIcon.swift` | Which picture the menu bar shows: the usage, a reached limit, a switch, or nothing known. |
+| `PanelFacts.swift` | The texts, levels and colors of the panel, without views. |
+| `PanelStyle.swift` | The colors of the panel in light and dark, and for Increase Contrast and Reduce Transparency. |
+| `PanelParts.swift` | Small views, and the layout that fits the panel to the screen. |
+| `AccountCards.swift` | The card of the current account, and the list of the other accounts. |
+| `WeekCard.swift` | The line "When each week starts again". |
+| `SettingsCard.swift` | The settings in the panel. |
+| `Usage.swift` | The usage numbers of one account. |
 | `AccountStore.swift` | The account list, the switch, Side by Side, usage refresh. |
-| `AutoSwitch.swift` | The auto-switch rules: when to go to a different account, and to which one. |
-| `RotationCheck.swift` | The simulation behind `--rotation-check`. |
+| `AutoSwitch.swift` | The rules: when to go to a different account, and to which one. |
+| `SafeSwitch.swift` | The safe switch: ask the sessions, wait, ask the user, switch, continue. Writes the files for the plugin. |
+| `SessionWatch.swift` | Which Code sessions are open, and if they are ready. |
+| `SwitchQuestion.swift` | The question window of the safe switch. |
+| `PluginOffer.swift` | The offer to install the work log plugin. |
 | `SessionLinker.swift` | The session layouts, the owner record, the archive list. |
+| `SessionBackup.swift` | The copy of the session folders before a change, and the way back. |
+| `Migration.swift` | Moves the data of the first app name to the new folder. |
 | `LiveUsage.swift` | Live usage from claude.ai. |
 | `ChatWindows.swift` | One claude.ai window for each account, and the sign-in flow. |
 | `IconArt.swift` | The menu bar icon and the app icon, drawn in code. |
 | `Updates.swift` | Self-update with Sparkle. See [RELEASING.md](RELEASING.md). |
-| `Demo.swift` | The README pictures, with fake accounts. |
+| `Demo.swift`, `DemoStates.swift`, `Film.swift` | The README pictures, a picture of each state of the panel, and the film. All with fake accounts. |
+| `PanelCheck.swift`, `SafeSwitchCheck.swift`, `PluginOfferCheck.swift`, `RotationCheck.swift` | The checks behind the command line hooks. |
 
 ## Command line hooks
 
@@ -137,12 +163,14 @@ Run the binary inside the app: `"Clauds.app/Contents/MacOS/Clauds" <hook>`.
 
 | Hook | What it does |
 | --- | --- |
-| `--render-demo <dir>` | Writes the README pictures and the GIF, with fake accounts. |
+| `--render-demo <dir>` | Writes the README pictures, with fake accounts. With `CS_PANEL_CHECK=1` in the environment: a picture of each state of the panel. With `CS_FILM=30`: the pictures of the film. |
 | `--render-panel <png>` | Draws the panel with your real accounts. Do not share this picture. |
 | `--render-icons <dir>` | Writes the icons (the build uses this). |
 | `--login-item [on\|off]` | Prints, or sets, the Start at Login state. |
 | `--show-panel` | Asks the running app to open its panel. |
-| `--auto-switch-check` | Tests the auto-switch rules with fixed numbers. |
+| `--auto-switch-check` | Tests the auto-switch rules, the panel, and the icon with fixed numbers. |
+| `--safe-switch-check` | Tests the safe switch, the plugin offer, and the limit, with made-up sessions and folders. |
+| `--sessions` | Prints how many Code sessions are open, and how many are ready. |
 | `--rotation-check` | Simulates weeks of work, and compares the auto-switch rules with those of 1.0.1. |
 | `--link-sessions <data dir> <shared dir> [tag]` | Applies the shared layout to a data folder. |
 | `--unlink-sessions <data dir> <shared dir> [tag]` | Applies the separate layout to a data folder. |
