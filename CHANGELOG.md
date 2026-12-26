@@ -11,6 +11,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Automatic switching with your sessions.** Near a limit, Clauds can go to the account with room by itself. Your
+  shared Code sessions save their work before the switch and continue after it.
 - **Safe switch.** Before a switch quits Claude, Clauds looks at the open Code sessions. It can ask them to save a
   work log and to pause, waits until all are ready, and continues them after the switch.
 - **The next account.** The panel names the best account to go to, or the one that is back first.

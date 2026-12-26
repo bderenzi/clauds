@@ -5,8 +5,8 @@
 <h1 align="center">Clauds</h1>
 
 <p align="center">
-  A macOS menu bar app that switches the Claude desktop app between accounts.<br>
-  Every account stays signed in.
+  <b>Your Code sessions in every account. Automatic switching near a limit.</b><br>
+  A macOS menu bar app that switches the Claude desktop app between accounts. Every account stays signed in.
 </p>
 
 <p align="center">
@@ -27,6 +27,7 @@
 ## Contents
 
 - [Why](#why)
+- [Your work goes on](#your-work-goes-on)
 - [Features](#features)
 - [Screenshots](#screenshots)
 - [Requirements](#requirements)
@@ -48,24 +49,52 @@
 The Claude desktop app holds one login at a time. If you have a work account and a personal
 account, you must sign out and sign in again each time, and you wait for an email code each time.
 
-Clauds keeps one Claude data folder for each account. A switch takes one click. No account
-is signed out.
+And when one account reaches its limit, your Code sessions stop there, although a different account has room.
+
+Clauds solves both:
+
+- **Your sessions come with you.** All accounts in the same organization can use the same Code sessions. Start a
+  session with one account, and continue it with the next one.
+- **The switch can happen by itself.** Near a limit, Clauds asks your sessions to save their work, goes to the account
+  with room, and continues the sessions there.
+- **No account is signed out.** Clauds keeps one Claude data folder for each account. A switch by hand takes one click.
+
+## Your work goes on
+
+This is an automatic switch, from the limit to the next account:
+
+| Step | What happens |
+| --- | --- |
+| 1 | The account in use is near its limit: 95% of the 5-hour limit, or the number that you set. |
+| 2 | Your open Code sessions save a work log and pause. |
+| 3 | When all of them are ready, Claude closes and opens again with the account that has room. |
+| 4 | The same sessions open there, read their log, and continue. |
+
+To set it up, one time:
+
+1. [Add your accounts](#first-use), and sign in to each one for live usage.
+2. In the panel, turn on [**Share Code sessions**](#share-code-sessions), and keep **Side by Side** off.
+3. Install [the work log plugin](#the-work-log-plugin): the gear menu, then **Work Log Plugin…**
+4. Next to **Near a limit**, choose [**Always** or **Ask**](#near-a-limit-off-ask-or-always).
+
+You stay in control: with **Ask**, nothing switches without your click. Read
+[what to know about the terms](#near-a-limit-off-ask-or-always) before you choose **Always**.
 
 ## Features
 
-- **One-click switch.** Click an account in the menu bar. Claude opens again with that account.
+- **Shared Code sessions.** Continue the same Code session from a different account. There are no
+  copies: all accounts in the same organization use the same session files.
+- **Automatic switching.** Near a limit, the app switches by itself, asks you, or does nothing: **Always**, **Ask**, or
+  **Off**. You set at which part of the 5-hour limit this starts.
 - **No lost work.** Before a switch, the app looks at your open Code sessions. It asks them to save a work
   log and to pause, waits until they are ready, and continues them after the switch.
 - **The next account.** The app names the best account to go to: one that has room, and whose unused weekly
   limit would be lost first. If no account has room, you see which one is back first.
-- **Off, Ask, or Always.** Near a limit, the app does nothing, asks you, or switches by itself. You set at which
-  part of the 5-hour limit this starts.
+- **One-click switch.** Click an account in the menu bar. Claude opens again with that account.
 - **Live usage.** See the 5-hour limit, the weekly limit, and the weekly per-model limit of each account, with
   the reset times, and the day on which each week starts again.
 - **An icon that shows your usage.** A star goes around the cloud in the menu bar as your 5-hour limit fills up.
 - **Side by Side.** Run one Claude copy for each account, all at the same time. No restart.
-- **Shared Code sessions.** Continue the same Code session from a different account. There are no
-  copies: all accounts use the same session files.
 - **Session owners.** The app records which account made each session. In Side by Side, each
   account sees only its own sessions (unless you turn on sharing there, which is risky).
 - **Work log plugin.** The app comes with [worklog-guard](plugin/worklog-guard/README.md), a plugin for Claude
