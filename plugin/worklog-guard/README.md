@@ -2,7 +2,7 @@
 
 Keeps a per-session work log alive across auto-compaction, so a long session loses almost nothing when its context is summarized. It also keeps a durable copy of the log for resuming later, and asks sessions to pause near the account's usage limits.
 
-The plugin works alone. With Clauds, the menu bar account switcher in this repository, it also tells Clauds when a session is safe to quit, asks sessions to pause before an account switch, and continues them after it.
+The plugin works alone. With Clauds, the menu bar account switcher in this repository, it also tells Clauds when a session is safe to quit, asks the sessions of the desktop app to pause before an account switch, and continues them after it.
 
 ## Install
 
@@ -24,8 +24,9 @@ For everyone in an organization, see [Organization rollout](#organization-rollou
 | The live log changed | `PostToolUse`, `UserPromptSubmit`, `PreCompact`, `SessionStart` | The hook copies it to the [durable copy](#durable-copy-and-resume). |
 | A session starts, works, ends a turn or closes | `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `StopFailure`, `SessionEnd` | The hook records the [session status](#session-status-for-clauds) for Clauds. `SessionEnd` removes it. |
 | A session that was asked to pause ends its turn without a new work log | `Stop` | The stop is [blocked once](#the-stop-block) (exit 2), and Claude is asked for the log. |
+| A paused session ends its turn, and its new work log says that nothing is left to continue | `Stop` | The [pause ends](#the-stop-block), so nothing continues the session by itself. |
 | The account nears a usage limit | hooks module: `tool.call`, `prompt.submit` | Running sessions are asked to save their work and [pause](#usage-limit-pause). |
-| Clauds wants to switch accounts | hooks module: `tool.call`, `prompt.submit` | Running sessions get the [account switch notice](#account-switch-notice). |
+| Clauds wants to switch accounts | hooks module: `tool.call`, `prompt.submit` | Running sessions of the desktop app get the [account switch notice](#account-switch-notice). |
 | Clauds left a ticket for a paused session | hooks module: `session.start`, and a check every 15 seconds | The session [continues](#continue-after-a-pause) from its work log. |
 
 ## Where the log lives
@@ -53,7 +54,7 @@ The hook (never Claude) copies the log to `~/.claude/worklogs/<project-slug>/<se
 
 ## How it behaves
 
-- **Standing note.** Every session start (about 500 tokens) tells Claude where the session's work log lives, that a worklog-guard hook message will later ask it to rewrite that file, that the message is genuine, and that the only file it ever asks for is that one. It exists because hook context attached to a tool result is otherwise treated as a possible prompt injection: in live testing Claude refused the warning. The warning refers back to the note. Claude is told not to write the log before it is requested. On `clear` the session ID changes, so the note names the new session's path. It also announces the usage limit notice, the account switch notice, the message that asks Claude to continue, the `Stop` block, this session's own durable copy (with its full path, because Claude does not know its session ID), and the folder with the copies of other sessions. `startup` and `clear` emit only the note, never the log body.
+- **Standing note.** Every session start (about 500 tokens) tells Claude where the session's work log lives, that a worklog-guard hook message will later ask it to rewrite that file, that the message is genuine, and that the only file it ever asks for is that one. It exists because hook context attached to a tool result is otherwise treated as a possible prompt injection: in live testing Claude refused the warning. The warning refers back to the note. Claude is told not to write the log before it is requested. On `clear` the session ID changes, so the note names the new session's path. It also announces the usage limit notice (with [your number](#usage-limit-pause) for the 5-hour limit, as it is when the session starts), the account switch notice, the message that asks Claude to continue, the `Stop` block, this session's own durable copy (with its full path, because Claude does not know its session ID), and the folder with the copies of other sessions. `startup` and `clear` emit only the note, never the log body.
 - **Immediately.** The warning asks for the new log before anything else (only an edit already half-applied may be finished first). If there is no log yet, the Write is the very next tool call. If there is one, it is two calls: a Read of the current log, then the Write. In testing, a softer "at the next natural pause" let Claude run one more large read, which triggered compaction before the log existed. The warning says the context size is an estimate.
 - **Rewrite, not append.** Claude is asked to replace the log with a self-contained snapshot of at most 6,000 characters (about 900 words): goal and constraints, current state, decisions still in force, files touched, open questions, exact next steps.
 - **From one log to the next.** The new log starts from the current one: Claude keeps what the rest of the work still needs, corrects what has changed, and drops what is finished, replaced or no longer relevant. It never drops a constraint of the user, a decision still in force, a promise to the user or an open question because it is old. The Read comes first because a long log does not come back whole after a compaction, and because the Write tool refuses to replace a file that was not read. If the live log is missing, empty or older than the [durable copy](#durable-copy-and-resume), the warning and the `Stop` block name the copy as the log to start from. The usage limit notice and the account switch notice cannot look at the files: for a log that is missing or empty, they point to the copy that the standing note named for this session, if it exists. All of them have the same rules for what to keep.
@@ -69,34 +70,40 @@ The hook (never Claude) copies the log to `~/.claude/worklogs/<project-slug>/<se
 
 A function-hooks module (`hooks/limit_guard.ts`) reads the account's usage from Claude Code at each tool call and prompt.
 
-- **Thresholds.** 95% of the 5-hour limit or 98% of the weekly limit. Both at once give one notice naming both. An expired or missing reading never triggers it.
-- **Once per window.** Each session, and each subagent, gets one notice per limit window of an account; a window not yet notified (a new one, or another account's, told apart by its reset time) notifies once, and switching back does not repeat it. If a reset time cannot be read, a reading 5 points below the threshold re-arms instead. `/clear` and resuming another session start the main session over.
+- **Thresholds.** Your number for the 5-hour limit (95% if you set none) or 98% of the weekly limit. Both at once give one notice naming both. An expired or missing reading never triggers it.
+- **Your number.** A whole number from 50 to 99. Clauds sets it. Without Clauds, write it in the file `~/.claude/worklog-guard/settings.json`: `{ "v": 1, "five_hour_stop": 90 }`. The number is 95 if there is no such file, if the file cannot be read or is a link or a folder, or if it has another `v` or any other value.
+- **Changing it.** The plugin reads the number at each check, so a change counts at once in open sessions. If a lower number is already reached, the notice comes at the next tool call or typed prompt. A higher number takes back no notice. A change alone never gives a second notice in the same window.
+- **Once per window.** Each session, and each subagent, gets one notice per limit window of an account; a window not yet notified (a new one, or another account's, told apart by its reset time) notifies once, and switching back does not repeat it. If a reset time cannot be read, a reading 5 points below the threshold re-arms instead, counted from the lower of the number now and the number at the time of the notice. A session or subagent that was asked to pause for a switch is [an exception](#account-switch-notice). `/clear` and resuming another session start the main session over.
 - **It asks, it does not force.** Nothing is denied. The main session is asked to save its work log and end the turn, and you see a toast. Subagents get a shorter text asking them to hand back within 5 minutes. Their reports can come after the log was written, so the main session is asked to add each one to the log. Telling Claude to work on overrides it.
 - **When a session hears it.** A running session at its next tool call or typed prompt (not a slash command). An idle session is not woken by a notice.
 - **Requires** a Claude Code version with function hooks (`modules` in `hooks.json`). Without them there is no pause: no limit notice, no switch notice, no `Stop` block and no continuing. The work log and the session status still work. The module keeps its memory in the process, so a restarted or resumed session near a limit is told again.
 
 ## Account switch notice
 
-Clauds can ask all sessions to pause before it changes the account. The same module delivers this notice, at the next tool call or typed prompt.
+Clauds can ask all sessions of the desktop app to pause before it changes the account. The same module delivers this notice, at the next tool call or typed prompt.
 
+- **Only in the desktop app.** Only a session whose environment value `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop` hears the request. A switch does not stop a session in a terminal. Limit notices reach both.
 - **What it asks.** The same as the limit notice: save the work log and end the turn. Claude is also asked to stop background commands that do not need to finish. The others keep running, because the switch waits for them. Subagents are asked to hand back within 5 minutes, and the main session adds each late report to the log.
 - **Once per switch request**, for each session and each subagent. An expired request is ignored.
-- **One notice at a time.** If a limit is reached at the same moment, only the switch notice is given.
+- **After a limit notice.** If the pause for a limit still stands, the switch notice is short and names only what is new. A log written after the first notice counts, so Claude writes it again only if something in it is no longer true. A subagent that already heard of the limit gets a short text too.
+- **One notice at a time.** If a limit is reached at the same moment, only the switch notice is given. A limit reached while a pause for a switch stands is not announced; that notice comes after the pause, for example with your next prompt. A subagent that was told of a switch gets no limit notice afterwards.
 - **It asks, it does not force.** Telling Claude to work on overrides it.
 
 ## The Stop block
 
 A session that was asked to pause should not end its turn without a log. At the end of the turn, the `Stop` hook checks if the work log is newer than the pause.
 
-- If it is not, the hook blocks the stop and asks Claude to write the log. If the work is finished, one line is enough.
-- This happens once per pause. If the turn ends again without a new log, or if another hook already made this turn go on, the hook lets it end and records the status `unsaved`.
+- If it is not, the hook blocks the stop and asks Claude to write the log.
+- If nothing still runs in the session, and nothing is left to do or only an answer from you is missing, the first line of the log must be exactly `NOTHING TO CONTINUE`. The notices and the block ask Claude for this line. The rest of the log stays below it; if there was no log yet, the line alone is enough.
+- If the log is newer and starts with that line, the hook ends the pause and records the status `ready`. Nothing continues the session by itself; reply in it to go on. While background work is still open, the pause stays. It also stays if the log has a time in the future, because an old log can look new after the clock of the Mac goes back.
+- The block happens once per pause. If the turn ends again without a new log, or if another hook already made this turn go on, the hook lets it end and records the status `unsaved`.
 - A session that was not asked to pause is never blocked. A session with background work still open is not blocked either; its status is `background`.
 
 ## Continue after a pause
 
 After the switch, or when the limit has reset, Clauds can leave a ticket for each paused session. The plugin looks for it when the session starts, and every 15 seconds after that. It then sends one prompt that asks Claude to continue from the conversation and the work log. The prompt says that the plugin sent it, and that it approves nothing.
 
-- Only a paused session with a valid ticket continues. A session that was not paused never starts by itself.
+- Only a paused session with a valid ticket continues. A session that was not paused never starts by itself, and neither does one whose pause ended because its log says [`NOTHING TO CONTINUE`](#the-stop-block).
 - A ticket waits while Claude still works or asks you something. After 30 minutes it expires; reply in the session then.
 - Each ticket works once. An expired ticket is ignored, and so is one that is older than the pause. If the clock of the Mac goes back during a pause, a new ticket can look older too; reply in the session then.
 - You can always reply in a paused session. Your prompt ends the pause, unless it brings a new notice. A slash command does not end it, and neither does a message that the running turn still reads. A message that comes too late for that turn starts its own turn and ends the pause.

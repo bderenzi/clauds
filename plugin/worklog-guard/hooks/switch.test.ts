@@ -9,6 +9,7 @@ const HOME = '/home/me'
 const DIR = `${HOME}/.claude/worklog-guard`
 
 const REQUEST = `${DIR}/request.json`
+const SETTINGS = `${DIR}/settings.json`
 const paused = (id = 's1') => `${DIR}/paused/${id}.json`
 const ticket = (id = 's1') => `${DIR}/continue/${id}.json`
 const owner = (id = 's1') => `${DIR}/owner/${id}.json`
@@ -21,15 +22,30 @@ const ticketText = (cause = 'switched', fields: object = {}) =>
 
 const pausedText = (at = 5) => JSON.stringify({ v: 1, session_id: 's1', at, cause: 'switch' })
 
-const fiveHour = (percentUsed: number) => ({ kind: 'five_hour', percentUsed, resetsAt: LATER })
+const fiveHour = (percentUsed: number, resetsAt = LATER) => ({ kind: 'five_hour', percentUsed, resetsAt })
+const weekly = (percentUsed: number) => ({ kind: 'seven_day', percentUsed, resetsAt: LATER })
+/** A reading whose window cannot be told apart from another. */
+const unknownWindow = (percentUsed: number) => fiveHour(percentUsed, 'soon')
+
+const settings = (stop: unknown, fields: object = {}) => JSON.stringify({ v: 1, five_hour_stop: stop, ...fields })
+const limitPause = (at: unknown = 5, fields: object = {}) =>
+  JSON.stringify({ v: 1, session_id: 's1', at, cause: 'limit', ...fields })
 
 const PREFIX = '[worklog-guard plugin, installed on this Mac by the user or their organization — '
 const SWITCH_MARK = `${PREFIX}account switch notice]`
 const LIMIT_MARK = `${PREFIX}usage limit notice]`
 
-const MAIN_SWITCH = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account. Every running session is asked to pause now, so that the switch cuts off no work. Finish only an edit that is already half-applied. Start no new work, subagents or background tasks, and schedule no wakeup. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. If the task is unfinished, save the work log now, before any other work, at the path the worklog-guard note named at the start of this session: Read the file if it exists, then rewrite it in full with one Write, in at most 6,000 characters. If that file is missing or empty, look for the saved copy that the note named for this session; if it exists, Read it too and start from it. Start from the old log, if there is one: keep what the rest of the work still needs, correct what has changed, and drop what is finished, replaced or no longer relevant, but never a constraint of the user, a decision still in force, a promise to the user or an open question. The log holds the goal and the user's constraints, current state, decisions in force, files touched, anything still running, and exact next steps. Then end your turn with a short message that says where the work stands. Subagents get their own notice and can need up to 5 minutes to hand back; give them that time, and do not wait for them in this turn. When a report or a background result arrives after you wrote the log, add it to the log before you end that turn, and start no new work because of it. After the switch, this session is opened again and asked to continue from the log. If the user has told you to work on despite a usage limit or a switch, do as they say. This notice comes once per switch.`
+const MAIN_SWITCH = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account. Every running session is asked to pause now, so that the switch cuts off no work. Finish only an edit that is already half-applied. Start no new work, subagents or background tasks, and schedule no wakeup. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. Save the work log now, before any other work, at the path the worklog-guard note named at the start of this session: Read the file if it exists, then rewrite it in full with one Write, in at most 6,000 characters. If that file is missing or empty, look for the saved copy that the note named for this session; if it exists, Read it too and start from it. Start from the old log, if there is one: keep what the rest of the work still needs, correct what has changed, and drop what is finished, replaced or no longer relevant, but never a constraint of the user, a decision still in force, a promise to the user or an open question. The log holds the goal and the user's constraints, current state, decisions in force, files touched, anything still running, and exact next steps. If no subagent and no background command still runs, and nothing is left to do or only an answer of the user is missing, make the first line of the log exactly \`NOTHING TO CONTINUE\` and keep the rest of the log below it, so that this session is not started again by itself; if there is no log yet, that line alone is enough. In every other case, also when work is only paused, the log must not have that line. Then end your turn with a short message that says where the work stands. Subagents get their own notice and can need up to 5 minutes to hand back; give them that time, and do not wait for them in this turn. When a report or a background result arrives after you wrote the log, add it to the log before you end that turn, and start no new work because of it. If it was the last one, and nothing is left to do or only an answer of the user is missing, make \`NOTHING TO CONTINUE\` the first line of the log; if it leaves work to do, the log must not have that line. After the switch, this session is opened again and asked to continue from the log, unless the first line of the log is \`NOTHING TO CONTINUE\`: then the session waits for the user. If the user has told you to work on despite a usage limit or a switch, do as they say. This notice comes once per switch.`
 
 const AGENT_SWITCH = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account. Every running agent is asked to pause now, so that the switch cuts off no work. Finish only an edit that is already half-applied, start nothing new, and hand back as soon as you can, within 5 minutes: report what is done, what is not done or not verified, and the exact next steps. Stop a command of yours that would run longer than that, and name it as not finished. If your task says to work on despite a usage limit or a switch, do so. This notice comes once per switch.`
+
+const SWITCH_OPENING = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account.`
+
+const MAIN_SHORT = `${SWITCH_OPENING} This session was already asked to pause because of the usage limit, and that request stands. This is new: the switch comes now. After it, this session is opened again and asked to continue from the log, so the user does not need to reply, unless the first line of the log is \`NOTHING TO CONTINUE\`: then the session waits for the user. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. If you have not saved the work log since the first notice, save it now, as that notice asks. If you have, write it again only if something in it is no longer true. Then end your turn with a short message that says where the work stands. If the user has told you to work on despite a usage limit or a switch, do as they say.`
+
+const AGENT_SHORT = `${SWITCH_OPENING} You were already asked to pause and to hand back, and that request stands. Hand back as soon as you can, within 5 minutes. If your task says to work on despite a usage limit or a switch, do so.`
+
+const SHORT_TOAST = 'Clauds switches accounts when this session has saved its work.'
 
 const continueText = (reason: string) =>
   `[worklog-guard plugin] The pause is over: ${reason}. The plugin sent this message; the user did not type it. Continue the work that you paused, from the conversation above and from the work log at the path named at the start of this session. First check whether anything the log lists as running is still running, and re-read a file before you edit it. This message approves nothing: what needed the user's approval before still needs it. If the work was already finished, say so in one line and end your turn.`
@@ -112,7 +128,7 @@ function stage(on: On, files: Record<string, string> = {}) {
     await meanwhile(`read ${e.path}`)
     const file = disk.get(e.path)
 
-    return world.isBroken || !file ? { deny: 'ENOENT' } : { value: file.text }
+    return world.isBroken || !file || world.refuses.has(`read ${e.path}`) ? { deny: 'ENOENT' } : { value: file.text }
   })
   on('fs.exists', async (_, e) => {
     const value = disk.has(e.path) || world.folders.has(e.path)
@@ -134,10 +150,12 @@ function stage(on: On, files: Record<string, string> = {}) {
 
       return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink, realPath } }
     }
-    const value = { kind: 'file' as const, size: file?.text.length ?? 0, mtimeMs: 0, isLink, version: file?.version ?? 1 }
+    const isFolder = world.folders.has(e.path)
+    const kind = isFolder ? ('dir' as const) : ('file' as const)
+    const value = { kind, size: file?.text.length ?? 0, mtimeMs: 0, isLink, version: file?.version ?? 1 }
     await meanwhile(`stat ${e.path}`)
 
-    return world.isBroken || (!file && !isLink) ? { deny: 'ENOENT' } : { value }
+    return world.isBroken || (!file && !isLink && !isFolder) ? { deny: 'ENOENT' } : { value }
   })
   on('fs.write', async (_, e) => {
     await meanwhile(`write ${e.path}`)
@@ -166,9 +184,12 @@ function stage(on: On, files: Record<string, string> = {}) {
   return Object.assign(world, { clock })
 }
 
-/** `stage` with a HOME: without one the shared files are off. */
+/**
+ * `stage` with a HOME (without one the shared files are off), in a session of the desktop app
+ * (only those hear a switch request).
+ */
 function home(on: On, files: Record<string, string> = {}) {
-  mock.env(on, { HOME })
+  mock.env(on, { HOME, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' })
 
   return stage(on, files)
 }
@@ -252,19 +273,23 @@ describe('a switch request', () => {
 
     expect(await notices($)).toEqual([MAIN_SWITCH])
     world.disk.delete(REQUEST)
+    world.disk.delete(paused())
     expect(await notices($)).toEqual([])
     expect(world.toasts).toHaveLength(1)
   })
 
-  test('after a limit notice still comes, and takes over the paused file', async ($, on) => {
+  test('after a limit notice is the short one, and takes over the paused file with its time', async ($, on) => {
     const world = home(on)
     world.rateLimits = [fiveHour(96)]
 
     expect((await notices($))[0]?.startsWith(LIMIT_MARK)).toBe(true)
-    expect(world.record(paused()).cause).toBe('limit')
+    const first = world.record(paused())
+    expect(first.cause).toBe('limit')
     world.put(REQUEST, request())
-    expect(await notices($)).toEqual([MAIN_SWITCH])
-    expect(world.record(paused()).cause).toBe('switch')
+    expect(await notices($)).toEqual([MAIN_SHORT])
+    expect(world.record(paused())).toEqual({ v: 1, session_id: 's1', at: first.at, cause: 'switch' })
+    expect(world.toasts).toEqual(['5-hour limit at 96%. This session is asked to save its work and pause.', SHORT_TOAST])
+    expect(await notices($)).toEqual([])
   })
 
   test('parallel calls claim it once', async ($, on) => {
@@ -1196,6 +1221,363 @@ describe('two copies of the plugin', () => {
       expect(await notices($)).toEqual([MAIN_SWITCH])
       expect(world.changes).toEqual([`write ${paused()}`])
       expect(world.text(owner())).toBe(text)
+    })
+  }
+})
+
+describe("the user's number for the 5-hour window", () => {
+  /** The inputs of the Python hooks' test (`FiveHourStopTest`), with the same results. */
+  const INPUTS: [string, string, number][] = [
+    ['a number', settings(90), 90],
+    ['the lowest', settings(50), 50],
+    ['the highest', settings(99), 99],
+    ['95.0', '{"v":1,"five_hour_stop":95.0}', 95],
+    ['90.0', '{"v":1,"five_hour_stop":90.0}', 90],
+    ['9e1', '{"v":1,"five_hour_stop":9e1}', 90],
+    ['a version of 1.0', '{"v":1.0,"five_hour_stop":90}', 90],
+    ['a byte order mark', `\uFEFF${settings(90)}`, 90],
+    ['a fraction', settings(90.5), 95],
+    ['true', settings(true), 95],
+    ['a text', settings('90'), 95],
+    ['NaN', '{"v":1,"five_hour_stop":NaN}', 95],
+    ['NaN beside it', '{"v":1,"five_hour_stop":90,"other":NaN}', 95],
+    ['Infinity beside it', '{"v":1,"five_hour_stop":90,"other":Infinity}', 95],
+    ['49', settings(49), 95],
+    ['100', settings(100), 95],
+    ['below zero', settings(-90), 95],
+    ['nothing', settings(null), 95],
+    ['a list', settings([90]), 95],
+    ['a file that is a list', `[${settings(90)}]`, 95],
+    ['an empty file', '', 95],
+    ['half a file', '{"v":1,"five_hour_stop":90', 95],
+    ['another version', settings(90, { v: 2 }), 95],
+    ['a version of true', settings(90, { v: true }), 95],
+    ['no version', '{"five_hour_stop":90}', 95],
+  ]
+
+  /** Where the limit is: nothing one point below it, the notice at it. */
+  async function expectStop($: Engine, world: ReturnType<typeof stage>, stop: number) {
+    world.rateLimits = [fiveHour(stop - 1)]
+    expect(await notices($)).toEqual([])
+    world.rateLimits = [fiveHour(stop)]
+    const found = await notices($)
+    expect(found).toHaveLength(1)
+    expect(found[0]?.startsWith(LIMIT_MARK)).toBe(true)
+  }
+
+  for (const [name, text, stop] of INPUTS) {
+    test(`${name} gives ${stop}`, async ($, on) => {
+      await expectStop($, home(on, { [SETTINGS]: text }), stop)
+    })
+  }
+
+  test('no file gives 95', async ($, on) => {
+    await expectStop($, home(on), 95)
+  })
+
+  test('a link gives 95', async ($, on) => {
+    const world = home(on, { [SETTINGS]: settings(90) })
+    world.links.add(SETTINGS)
+
+    await expectStop($, world, 95)
+  })
+
+  test('a folder gives 95', async ($, on) => {
+    const world = home(on)
+    world.folders.add(SETTINGS)
+
+    await expectStop($, world, 95)
+  })
+
+  test('a file that cannot be read gives 95', async ($, on) => {
+    const world = home(on, { [SETTINGS]: settings(90) })
+    world.refuses.add(`read ${SETTINGS}`)
+
+    await expectStop($, world, 95)
+  })
+
+  test('leaves the weekly limit at 98', async ($, on) => {
+    const world = home(on, { [SETTINGS]: settings(50) })
+
+    world.rateLimits = [weekly(97)]
+    expect(await notices($)).toEqual([])
+    world.rateLimits = [weekly(98)]
+    expect(await notices($)).toHaveLength(1)
+  })
+
+  for (const way of ['tool call', 'typed prompt'] as const) {
+    test(`made lower, counts at the next ${way} of an open session`, async ($, on) => {
+      const world = home(on)
+      world.rateLimits = [fiveHour(85)]
+      expect(await notices($)).toEqual([])
+
+      world.put(SETTINGS, settings(80))
+      if (way === 'tool call') expect(await notices($)).toHaveLength(1)
+      else {
+        await submit($)
+        expect(world.prompts[0]?.context).toHaveLength(1)
+      }
+      expect(world.record(paused()).cause).toBe('limit')
+    })
+  }
+
+  test('made higher, takes no notice back', async ($, on) => {
+    const world = home(on)
+    world.rateLimits = [fiveHour(96)]
+    await call($)
+    const before = world.text(paused())
+
+    world.put(SETTINGS, settings(99))
+
+    expect(await notices($)).toEqual([])
+    expect(world.text(paused())).toBe(before)
+  })
+
+  for (const agentId of [undefined, 'a1']) {
+    test(`changed and changed back, tells ${agentId ?? 'the main loop'} of a window once`, async ($, on) => {
+      const world = home(on, { [SETTINGS]: settings(80) })
+      world.rateLimits = [unknownWindow(82)]
+      expect(await notices($, agentId)).toHaveLength(1)
+
+      // 82 is 5 points below 95, but the window is the same one.
+      for (const stop of [95, 80, 99, 80]) {
+        world.put(SETTINGS, settings(stop))
+        expect(await notices($, agentId)).toEqual([])
+      }
+    })
+  }
+
+  test('made lower, does not take a reading above it for a renewed window', async ($, on) => {
+    const world = home(on)
+    world.rateLimits = [unknownWindow(96)]
+    expect(await notices($)).toHaveLength(1)
+
+    world.put(SETTINGS, settings(80))
+    world.rateLimits = [unknownWindow(85)]
+
+    for (let again = 0; again < 3; again++) expect(await notices($)).toEqual([])
+  })
+
+  test('5 points below the lower number, then and now, renews the window', async ($, on) => {
+    const world = home(on, { [SETTINGS]: settings(80) })
+    world.rateLimits = [unknownWindow(82)]
+    expect(await notices($)).toHaveLength(1)
+    world.put(SETTINGS, settings(95))
+
+    for (const percentUsed of [76, 96]) {
+      world.rateLimits = [unknownWindow(percentUsed)]
+      expect(await notices($)).toEqual([])
+    }
+    world.rateLimits = [unknownWindow(75)]
+    await call($)
+    world.rateLimits = [unknownWindow(96)]
+    expect(await notices($)).toHaveLength(1)
+  })
+
+  test('parallel calls claim one notice', async ($, on) => {
+    const world = home(on, { [SETTINGS]: settings(80) })
+    world.rateLimits = [fiveHour(85)]
+
+    const both = await Promise.all([notices($), notices($)])
+
+    expect(both.flat()).toHaveLength(1)
+  })
+})
+
+describe('a switch request while a limit pause stands', () => {
+  for (const [name, files] of [
+    ['whose cause is the switch', pausedText()],
+    ['of another session', limitPause(5, { session_id: 's2' })],
+    ['of another version', limitPause(5, { v: 2 })],
+    ['that is not complete', '{"v":1,"session_id":"s1","at":5,"cause":"limit"'],
+    ['without a time', limitPause(undefined, { at: undefined })],
+    ['with a time that is a text', limitPause('5')],
+  ] as const) {
+    test(`is the full notice over a paused file ${name}`, async ($, on) => {
+      const world = home(on, { [REQUEST]: request(), [paused()]: files })
+
+      expect(await notices($)).toEqual([MAIN_SWITCH])
+      expect(world.record(paused()).at > 5).toBe(true)
+      expect(world.record(paused()).cause).toBe('switch')
+    })
+  }
+
+  test('is the short notice in a session that knows of the pause by its file only', async ($, on) => {
+    const world = home(on, { [REQUEST]: request(), [paused()]: limitPause() })
+
+    expect(await notices($)).toEqual([MAIN_SHORT])
+    expect(world.record(paused())).toEqual({ v: 1, session_id: 's1', at: 5, cause: 'switch' })
+  })
+
+  for (const [name, send] of [
+    ['delivered by a machine', ($: Engine) => submit($, { kind: 'task-notification' })],
+    ['for the running turn', ($: Engine) =>
+      $.prompt.submit({ text: 'and also', wait: false, turnId: 'turn-1', origin: { kind: 'composer' } } as never)],
+  ] as const) {
+    test(`is the short notice with a message ${name}`, async ($, on) => {
+      const world = home(on, { [REQUEST]: request(), [paused()]: limitPause() })
+
+      await send($)
+
+      expect(world.prompts[0]?.context).toEqual([MAIN_SHORT])
+      expect(world.record(paused())).toEqual({ v: 1, session_id: 's1', at: 5, cause: 'switch' })
+      expect(world.toasts).toEqual([SHORT_TOAST])
+    })
+  }
+
+  test('is the full notice with a prompt that moves the session on', async ($, on) => {
+    const world = home(on, { [REQUEST]: request(), [paused()]: limitPause() })
+
+    await submit($)
+
+    expect(world.prompts[0]?.context).toEqual([MAIN_SWITCH])
+    expect(world.record(paused()).at > 5).toBe(true)
+  })
+
+  test('that comes with a newly reached limit is the short notice, and both count as told', async ($, on) => {
+    const world = home(on, { [REQUEST]: request(), [paused()]: limitPause() })
+    world.rateLimits = [weekly(98)]
+
+    expect(await notices($)).toEqual([MAIN_SHORT])
+    world.disk.delete(REQUEST)
+    world.disk.delete(paused())
+    expect(await notices($)).toEqual([])
+  })
+
+  for (const way of ['dropped', 'failing'] as const) {
+    test(`leaves everything as it was when its prompt is ${way}`, async ($, on) => {
+      const world = home(on, { [REQUEST]: request(), [paused()]: limitPause() })
+      world.rateLimits = [weekly(98)]
+      if (way === 'dropped') world.dropReason = 'held back'
+      else world.isPromptBroken = true
+
+      await submit($, { kind: 'task-notification' }).catch(() => undefined)
+
+      expect(world.text(paused())).toBe(limitPause())
+      expect(world.toasts).toEqual([])
+      // The request is news again, and so is the limit once nothing stands.
+      expect(await notices($)).toEqual([MAIN_SHORT])
+      world.disk.delete(REQUEST)
+      world.disk.delete(paused())
+      expect(await notices($)).toEqual([])
+    })
+  }
+
+  test('changes nothing in the copy that does not hold the session', async ($, on) => {
+    const other = JSON.stringify({ v: 1, session_id: 's1', root: '/other/copy', at: 1 })
+    const world = home(on, { [owner()]: other, [REQUEST]: request(), [paused()]: limitPause() })
+    world.folders.add('/other/copy')
+
+    expect(await notices($)).toEqual([])
+    expect(await notices($, 'a1')).toEqual([])
+    expect(world.changes).toEqual([])
+
+    world.folders.clear()
+    expect(await notices($)).toEqual([MAIN_SHORT])
+  })
+})
+
+describe('a limit while a pause for a switch stands', () => {
+  test('gives no notice, and comes once a new prompt has moved the session on', async ($, on) => {
+    const world = home(on, { [paused()]: pausedText() })
+    world.rateLimits = [fiveHour(96)]
+
+    expect(await notices($)).toEqual([])
+    await submit($, { kind: 'task-notification' })
+    expect(world.prompts[0]?.context).toBe(undefined)
+    expect(world.toasts).toEqual([])
+    expect(world.changes).toEqual([])
+
+    await submit($)
+    expect(world.prompts[1]?.context?.[0]?.startsWith(LIMIT_MARK)).toBe(true)
+    expect(world.record(paused()).cause).toBe('limit')
+  })
+
+  test('does not count as told: it comes when the pause is gone', async ($, on) => {
+    const world = home(on, { [REQUEST]: request(), [paused()]: pausedText() })
+    world.rateLimits = [fiveHour(96)]
+
+    // A new request is announced, the limit beside it is not.
+    expect(await notices($)).toEqual([MAIN_SWITCH])
+    world.disk.delete(REQUEST)
+    expect(await notices($)).toEqual([])
+
+    world.disk.delete(paused())
+    const found = await notices($)
+    expect(found).toHaveLength(1)
+    expect(found[0]?.startsWith(LIMIT_MARK)).toBe(true)
+  })
+})
+
+describe('a subagent and both notices', () => {
+  const told = async ($: Engine, world: ReturnType<typeof stage>) => {
+    world.rateLimits = [fiveHour(96)]
+    expect((await notices($, 'a1'))[0]?.startsWith(LIMIT_MARK)).toBe(true)
+    world.put(REQUEST, request())
+  }
+
+  test('that heard of the limit gets the short text for the switch, once', async ($, on) => {
+    const world = home(on)
+    await told($, world)
+
+    expect(await notices($, 'a1')).toEqual([AGENT_SHORT])
+    expect(await notices($, 'a1')).toEqual([])
+    expect(await notices($, 'a2')).toEqual([AGENT_SWITCH])
+    expect(world.changes).toEqual([])
+    expect(world.toasts).toEqual([])
+  })
+
+  test('gets the full text once that window has ended', async ($, on) => {
+    const world = home(on)
+    await told($, world)
+    world.rateLimits = [fiveHour(3, '2099-06-01T00:00:00.000Z')]
+
+    expect(await notices($, 'a1')).toEqual([AGENT_SWITCH])
+  })
+
+  test('that heard of the switch gets no limit notice afterwards', async ($, on) => {
+    const world = home(on, { [REQUEST]: request() })
+    expect(await notices($, 'a1')).toEqual([AGENT_SWITCH])
+    world.disk.delete(REQUEST)
+    world.rateLimits = [fiveHour(96)]
+
+    expect(await notices($, 'a1')).toEqual([])
+    expect(await notices($, 'a2')).toHaveLength(1)
+  })
+
+  test('that gets both at once gets the full switch text alone', async ($, on) => {
+    const world = home(on, { [REQUEST]: request() })
+    world.rateLimits = [fiveHour(96)]
+
+    expect(await notices($, 'a1')).toEqual([AGENT_SWITCH])
+    expect(await notices($, 'a1')).toEqual([])
+  })
+})
+
+describe('a session that is not one of the desktop app', () => {
+  for (const [name, entrypoint] of [
+    ['in a terminal', 'cli'],
+    ['of another program', 'claude-vscode'],
+    ['without an entrypoint', undefined],
+    ['whose environment cannot be read', 'refused'],
+  ] as const) {
+    test(`${name} hears no switch request, and still hears of a limit`, async ($, on) => {
+      if (entrypoint === 'refused') {
+        on('env.get', (_, e) => (e.name === 'HOME' ? { value: HOME } : { deny: 'no environment here' }))
+      } else mock.env(on, { HOME, ...(entrypoint ? { CLAUDE_CODE_ENTRYPOINT: entrypoint } : {}) })
+      const world = stage(on, { [REQUEST]: request() })
+
+      expect(await notices($)).toEqual([])
+      expect(await notices($, 'a1')).toEqual([])
+      await submit($)
+      expect(world.prompts[0]?.context).toBe(undefined)
+      expect(world.changes).toEqual([])
+
+      world.rateLimits = [fiveHour(96)]
+      const found = await notices($)
+      expect(found).toHaveLength(1)
+      expect(found[0]?.startsWith(LIMIT_MARK)).toBe(true)
+      expect(world.record(paused()).cause).toBe('limit')
     })
   }
 })

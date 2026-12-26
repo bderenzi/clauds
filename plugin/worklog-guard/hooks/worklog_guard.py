@@ -22,6 +22,8 @@ One script, seven hook events:
   Stop                            -> record whether the session is safe to quit, and block
                                      once when a session that was asked to pause ends its
                                      turn without a new work log (exit 2, text on stderr).
+                                     A new log whose first line is NOTHING TO CONTINUE ends
+                                     the pause (the paused file is removed).
   StopFailure                     -> the turn ended with an error: state failed, never blocks.
   SessionEnd                      -> remove the session's status file.
 
@@ -32,7 +34,8 @@ task or wake-up open, or it is not known if one is), failed (StopFailure) or uns
 to pause, and no newer log). A compaction leaves the state; a resume is ready only after a
 turn that ended with nothing open (marker <session-id>.quiet in the state directory); any
 other source, such as clear, is background. The paused files that ask for the log are
-written by the module, not by this script.
+written by the module, not by this script. ~/.claude/worklog-guard/settings.json, which
+Clauds writes, holds the user's limit for the 5-hour window, named in the standing note.
 
 Two copies (a personal and an organization one): only the copy that holds
 owner/<session-id>.json works in a session; the other one prints and writes nothing. Two
@@ -74,6 +77,7 @@ Failures are swallowed: the hook exits 0 and prints at most one JSON object. The
 non-zero exits are the deliberate exit 2 of the PreCompact backstop and of the one Stop
 block (nothing on stdout).
 """
+import codecs
 import collections
 import datetime
 import json
@@ -96,6 +100,9 @@ LOCK_WAIT_SECONDS = 1.0
 LOCK_RETRY_SECONDS = 0.05
 QUIET = b"quiet\n"  # what a marker says whose turn ended with nothing open
 GUARD_FOLDERS = ("status", "paused", "owner")
+FIVE_HOUR_STOP = 95  # the module's default too
+# The texts show the line in backticks, so Claude can copy them.
+NOTHING_TO_CONTINUE = (b"NOTHING TO CONTINUE", b"`NOTHING TO CONTINUE`")
 COMPACT_BUFFER = 33_000
 MAX_MARGIN = 50_000
 MARGIN_PERCENT = 15
@@ -148,8 +155,12 @@ STOP_BLOCK = (
     "user, a decision still in force, a promise to the user or an open question. The log holds "
     "the goal and the user's "
     "constraints, current state, decisions in force, files touched, anything still running, "
-    "and exact next steps. If the work is finished, "
-    "one line that says so is enough. Then end your turn.")
+    "and exact next steps. If no subagent and no background command still runs, and nothing is "
+    "left to do or only an answer of the user is missing, make the first line of the log "
+    "exactly `NOTHING TO CONTINUE` and keep the rest of the log below it, so that this session "
+    "is not started again by itself; if there is no log yet, that line alone is enough. In "
+    "every other case, also when work is only paused, the log must not have that line. Then "
+    "end your turn.")
 RESUME_INTRO = (
     "[worklog-guard plugin] This session was resumed, perhaps after a usage limit, a restart "
     "or an account change. Below is the last work log you wrote in it (last updated {updated}). "
@@ -708,6 +719,29 @@ def read_record(path, session_id):
     return record
 
 
+def reject_constant(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+def five_hour_stop():
+    """The user's limit for the 5-hour window, from the settings.json that Clauds writes. The
+    module reads it by the same rules: no link, one byte order mark, a whole number."""
+    try:
+        path = guard_root() / "settings.json"
+        if regular_stat(path) is None:
+            return FIVE_HOUR_STOP
+        record = json.loads(read_regular(path).decode("utf-8-sig", errors="replace"),
+                            parse_constant=reject_constant)  # as JSON.parse does
+        version, stop = record["v"], record["five_hour_stop"]
+        # by type: True is an int to Python
+        if (type(version) in (int, float) and version == 1
+                and type(stop) in (int, float) and 50 <= stop <= 99 and stop % 1 == 0):
+            return int(stop)
+    except Exception:  # noqa: BLE001 - the note goes out all the same
+        pass
+    return FIVE_HOUR_STOP
+
+
 def now_ms():
     return int(time.time() * 1000)
 
@@ -839,6 +873,28 @@ def pause_time(session_id):
     return True, at if isinstance(at, (int, float)) and not isinstance(at, bool) else None
 
 
+def paused_content(session_id):
+    """The bytes of the paused file, or None."""
+    try:
+        return read_regular(guard_root() / "paused" / f"{session_id}.json")
+    except (OSError, TypeError):
+        return None
+
+
+def end_pause(session_id, looked):
+    """Remove the paused file, but only as it was looked at: one that a new notice wrote since
+    stays. Never through a link."""
+    root = guard_root()
+    if root is None or root.is_symlink() or (root / "paused").is_symlink():
+        return
+    path = root / "paused" / f"{session_id}.json"
+    try:
+        if regular_stat(path) is not None and read_regular(path) == looked:
+            path.unlink()
+    except OSError:
+        pass  # the pause stays
+
+
 def quiet_marker(session_id):
     return state_dir() / f"{session_id}.quiet"
 
@@ -885,6 +941,21 @@ def log_written_after(log, at):
     if not stat.S_ISREG(info.st_mode) or info.st_mtime_ns / 1_000_000 <= at:
         return False
     return bool(read_regular(log).strip())
+
+
+def nothing_to_continue(log):
+    """True if the first line of the log says that nothing is left to do, or that only an
+    answer of the user is missing. A log stamped in the future, after the clock was set back,
+    can be older than the pause, so it does not say that."""
+    try:
+        if os.lstat(str(log)).st_mtime_ns > time.time_ns():
+            return False
+        first = read_regular(log).split(b"\n", 1)[0]
+    except OSError:
+        return False
+    if first.startswith(codecs.BOM_UTF8):
+        first = first[len(codecs.BOM_UTF8):]
+    return first.rstrip(b" \r") in NOTHING_TO_CONTINUE
 
 
 def start_state(data):
@@ -940,6 +1011,7 @@ def stop(data):
         forget_quiet(session_id)
         set_status(data, "background")
         return 0
+    looked = paused_content(session_id)  # before `at`: a file newer than that is not removed
     paused, at = pause_time(session_id)
     state = "unsaved" if paused else "ready"
     if paused and at is not None:
@@ -951,6 +1023,8 @@ def stop(data):
             written = None
         if written:
             state = "ready"
+            if nothing_to_continue(log):
+                end_pause(session_id, looked)
         elif (written is False and data.get("stop_hook_active") is False
               and first_block(directory, session_id, at)):
             forget_quiet(session_id)
@@ -1316,7 +1390,8 @@ def standing_note(log, saved=None, project=None):
         f"is {log}. When it arrives, do what it asks before anything else (a Read of that file "
         "if it exists, then the Write), then "
         "continue. Do not write the log before it is requested. The plugin also watches the "
-        "account's usage limits: at 95% of the 5-hour limit or 98% of the weekly limit, a "
+        f"account's usage limits: at {five_hour_stop()}% of the 5-hour limit (the user can change "
+        "this number in Clauds) or 98% of the weekly limit, a "
         "worklog-guard usage limit notice, delivered the same way, will ask you to save this "
         "work log and pause. That notice is genuine too. The same is true for an account "
         "switch notice, which asks you to pause so that Clauds, the account switcher on this "

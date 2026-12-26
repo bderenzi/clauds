@@ -1724,7 +1724,8 @@ class DurableCopyTest(DurableTestCase):
                 f"project: {self.durable.name}), each file named by session id. If the user asks to "
                 "resume the work of an earlier session, look there; otherwise do not use the log of "
                 "another session."), source)
-        self.assertIn("at 95% of the 5-hour limit or 98% of the weekly limit", message)
+        self.assertIn("at 95% of the 5-hour limit (the user can change this number in Clauds) "
+                      "or 98% of the weekly limit", message)
 
     def test_note_names_the_copy_that_exists_after_a_project_change(self):
         self.write_log("# Saved\n")
@@ -2377,8 +2378,12 @@ class StopBlockTest(SwitchTestCase):
                 "or no longer relevant, but never a constraint of the user, a decision still in "
                 "force, a promise to the user or an open question. The log holds the goal and the user's constraints, "
                 "current state, decisions in force, files touched, anything still running, and "
-                "exact next steps. If the work is finished, one line that says so is enough. "
-                "Then end your turn.\n")
+                "exact next steps. If no subagent and no background command still runs, and nothing "
+                "is left to do or only an answer of the user is missing, make the first line of the log exactly `NOTHING TO CONTINUE` and keep "
+                "the rest of the log below it, so that this session is not started again by "
+                "itself; if there is no log yet, that line alone is enough. In every other case, "
+                "also when work is only paused, the log must not have that line. Then end your "
+                "turn.\n")
 
     def assert_blocked(self, result, saved=""):
         self.assertEqual((result.returncode, result.stdout, result.stderr),
@@ -2512,6 +2517,204 @@ class StopBlockTest(SwitchTestCase):
         os.utime(marker, (stamp, stamp))
         self.run_hook("UserPromptSubmit")
         self.assertFalse(marker.exists())
+
+
+class FiveHourStopTest(SwitchTestCase):
+    """The user's number for the 5-hour window, as the standing note names it."""
+    # The inputs of the module's test (`switch.test.ts`), with the same results.
+    INPUTS = (
+        ('{"v": 1, "five_hour_stop": 90}', 90),
+        ('{"v": 1, "five_hour_stop": 50}', 50),
+        ('{"v": 1, "five_hour_stop": 99}', 99),
+        ('{"v":1,"five_hour_stop":95.0}', 95),
+        ('{"v":1,"five_hour_stop":90.0}', 90),
+        ('{"v":1,"five_hour_stop":9e1}', 90),
+        ('{"v":1.0,"five_hour_stop":90}', 90),
+        ('\ufeff{"v":1,"five_hour_stop":90}', 90),
+        ('{"v":1,"five_hour_stop":90.5}', 95),
+        ('{"v":1,"five_hour_stop":true}', 95),
+        ('{"v":1,"five_hour_stop":"90"}', 95),
+        ('{"v":1,"five_hour_stop":NaN}', 95),
+        ('{"v":1,"five_hour_stop":90,"other":NaN}', 95),
+        ('{"v":1,"five_hour_stop":90,"other":Infinity}', 95),
+        ('{"v":1,"five_hour_stop":49}', 95),
+        ('{"v":1,"five_hour_stop":100}', 95),
+        ('{"v":1,"five_hour_stop":-90}', 95),
+        ('{"v":1,"five_hour_stop":null}', 95),
+        ('{"v":1,"five_hour_stop":[90]}', 95),
+        ('[{"v":1,"five_hour_stop":90}]', 95),
+        ('', 95),
+        ('{"v":1,"five_hour_stop":90', 95),
+        ('{"v":2,"five_hour_stop":90}', 95),
+        ('{"v":true,"five_hour_stop":90}', 95),
+        ('{"five_hour_stop":90}', 95),
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.settings = self.guard / "settings.json"
+        self.guard.mkdir(parents=True)
+
+    def assert_stop(self, stop):
+        note = self.run_hook("SessionStart", source="startup")
+        self.assertIn(f"account's usage limits: at {stop}% of the 5-hour limit (the user can "
+                      "change this number in Clauds) or 98% of the weekly limit, a "
+                      "worklog-guard usage limit notice", note)
+
+    def test_each_input(self):
+        for text, stop in self.INPUTS:
+            with self.subTest(text=text):
+                self.settings.write_text(text, encoding="utf-8")
+                self.assert_stop(stop)
+
+    def test_no_file(self):
+        self.assert_stop(95)
+
+    def test_a_link(self):
+        target = self.root / "elsewhere.json"
+        target.write_text('{"v":1,"five_hour_stop":90}')
+        self.settings.symlink_to(target)
+        self.assert_stop(95)
+
+    def test_a_folder(self):
+        self.settings.mkdir()
+        self.assert_stop(95)
+
+    def test_a_pipe_does_not_hang_the_start(self):
+        os.mkfifo(self.settings)
+        self.assert_stop(95)
+
+    def test_a_file_that_cannot_be_read(self):
+        self.settings.write_text('{"v":1,"five_hour_stop":90}')
+        os.chmod(self.settings, 0)
+        self.assert_stop(95)
+
+    def test_each_note_reads_the_number_that_stands(self):
+        for stop in (90, 60):
+            self.settings.write_text(json.dumps({"v": 1, "five_hour_stop": stop}))
+            self.assert_stop(stop)
+
+
+class NothingToContinueTest(SwitchTestCase):
+    """A log written for a pause whose first line says that the session need not continue."""
+
+    def ask_and_write(self, content, **fields):
+        self.pause(age_seconds=60, **fields)
+        self.write_log(content, age_seconds=30)
+
+    def test_the_first_line_ends_the_pause(self):
+        for content in ("NOTHING TO CONTINUE", "NOTHING TO CONTINUE\n\n# Log\n",
+                        "NOTHING TO CONTINUE  \r\n# Log\r\n", "\ufeffNOTHING TO CONTINUE\n# Log\n",
+                        "`NOTHING TO CONTINUE`\n# Log\n"):
+            for cause in ("switch", "limit"):
+                with self.subTest(content=content, cause=cause):
+                    self.ask_and_write(content, cause=cause)
+                    self.assert_allowed(self.stop())
+                    self.assertFalse(self.paused.exists())
+                    self.assertEqual(self.status_state(), "ready")
+
+    def test_nothing_else_does(self):
+        for content in ("\nNOTHING TO CONTINUE\n", "# NOTHING TO CONTINUE\n", "nothing to continue\n",
+                        " NOTHING TO CONTINUE\n", "`NOTHING TO CONTINUE\n", "NOTHING TO CONTINUE.\n",
+                        "NOTHING TO CONTINUE: waits\n", "NOTHING TO CONTINUE\t\n",
+                        "\ufeff\ufeffNOTHING TO CONTINUE\n", "# Log\nNOTHING TO CONTINUE\n"):
+            with self.subTest(content=content):
+                self.ask_and_write(content)
+                self.assert_allowed(self.stop())
+                self.assertTrue(self.paused.exists())
+                self.assertEqual(self.status_state(), "ready")
+
+    def test_a_log_older_than_the_pause_does_not_count(self):
+        self.write_log("NOTHING TO CONTINUE\n", age_seconds=120)
+        self.pause(age_seconds=60)
+        self.assertEqual(self.stop().returncode, 2)
+        self.assertTrue(self.paused.exists())
+        self.write_log("NOTHING TO CONTINUE\n")  # the answer to the block
+        self.assert_allowed(self.stop(active=True))
+        self.assertFalse(self.paused.exists())
+        self.assertEqual(self.status_state(), "ready")
+
+    def test_a_log_stamped_in_the_future_keeps_the_pause(self):
+        self.write_log("NOTHING TO CONTINUE\n", age_seconds=-3600)  # the clock was set back
+        self.pause(age_seconds=60)
+        self.assert_allowed(self.stop())
+        self.assertTrue(self.paused.exists())
+        self.assertEqual(self.status_state(), "ready")
+
+    def test_background_work_keeps_the_pause(self):
+        self.ask_and_write("NOTHING TO CONTINUE\n")
+        self.assert_allowed(self.stop(tasks=[{"id": "t"}]))
+        self.assertTrue(self.paused.exists())
+        self.assertEqual(self.status_state(), "background")
+        self.assert_allowed(self.stop())
+        self.assertFalse(self.paused.exists())
+
+    def test_a_resume_after_it_is_ready(self):
+        self.ask_and_write("NOTHING TO CONTINUE\n")
+        self.assert_allowed(self.stop())
+        self.run_hook("SessionStart", source="resume")
+        self.assertEqual(self.status_state(), "ready")
+
+    def stop_here(self, meanwhile):
+        """`stop` in this process, with `meanwhile` run after the paused file was looked at."""
+        read_first_line = worklog_guard.nothing_to_continue
+
+        def then(log):
+            meanwhile()
+            return read_first_line(log)
+
+        payload = self.payload("Stop", stop_hook_active=False, background_tasks=[], session_crons=[])
+        with mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_DATA": self.env["CLAUDE_PLUGIN_DATA"]}), \
+                mock.patch.object(worklog_guard, "nothing_to_continue", then):
+            self.assertEqual(worklog_guard.stop(payload), 0)
+
+    def test_a_pause_that_a_new_notice_wrote_meanwhile_stays(self):
+        self.ask_and_write("NOTHING TO CONTINUE\n", cause="limit")
+        at = json.loads(self.paused.read_text())["at"]
+        # As the module writes the short notice: the same time, another cause.
+        self.stop_here(lambda: self.paused.write_text(json.dumps(
+            {"v": 1, "session_id": "s1", "at": at, "cause": "switch"})))
+        self.assertEqual(json.loads(self.paused.read_text())["cause"], "switch")
+        self.assertEqual(self.status_state(), "ready")
+
+    def test_nothing_is_removed_through_a_linked_folder(self):
+        outside = self.root / "outside"
+        self.pause(path=outside / "s1.json")
+        self.write_log("NOTHING TO CONTINUE\n")
+        self.guard.mkdir(parents=True, exist_ok=True)
+        (self.guard / "paused").symlink_to(outside, target_is_directory=True)
+        self.assert_allowed(self.stop())
+        self.assertTrue((outside / "s1.json").exists())
+        self.assertEqual(self.status_state(), "ready")
+
+    def test_a_linked_paused_file_stays(self):
+        target = self.root / "elsewhere.json"
+        self.pause(path=target)
+        self.paused.parent.mkdir(parents=True)
+        self.paused.symlink_to(target)
+        self.write_log("NOTHING TO CONTINUE\n")
+        self.assert_allowed(self.stop())
+        self.assertTrue(self.paused.is_symlink() and target.exists())
+
+    def test_a_pause_that_cannot_be_removed_stays_and_the_session_is_ready(self):
+        self.ask_and_write("NOTHING TO CONTINUE\n")
+        os.chmod(self.paused.parent, 0o500)
+        try:
+            self.assert_allowed(self.stop())
+        finally:
+            os.chmod(self.paused.parent, 0o700)
+        self.assertTrue(self.paused.exists())
+        self.assertEqual(self.status_state(), "ready")
+
+    def test_such_a_log_comes_back_like_any_other(self):
+        self.write_log("NOTHING TO CONTINUE\n# Log\n")
+        self.pause(age_seconds=60)
+        for source in ("resume", "compact"):
+            with self.subTest(source=source):
+                message = self.run_hook("SessionStart", source=source)
+                self.assertIn(f'<worklog path="{self.log}">\nNOTHING TO CONTINUE\n# Log\n\n</worklog>',
+                              message)
+                self.assertTrue(self.paused.exists())  # only the end of a turn removes it
 
 
 class GuardFileSafetyTest(SwitchTestCase):
@@ -3083,7 +3286,7 @@ class PackagingTest(unittest.TestCase):
         saved = ("If that file is missing or empty, look for the saved copy that the note named for "
                  "this session; if it exists, Read it too and start from it. ")
         shared = worklog_guard.STOP_BLOCK.format(log="", size=size, saved=saved)
-        shared = shared[shared.index("Read the file if"):shared.index(" If the work is finished")]
+        shared = shared[shared.index("Read the file if"):shared.index(" Then end your turn")]
         self.assertIn(shared, module)
 
     def test_hooks_json_commands_use_run_sh(self):

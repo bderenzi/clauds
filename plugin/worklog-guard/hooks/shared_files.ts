@@ -6,6 +6,9 @@ import type { EngineInterface, Timer } from 'claude-code'
 
 export type Cause = 'limit' | 'switch'
 
+/** The limit of the 5-hour window while the user's settings do not name another. */
+const FIVE_HOUR_STOP = 95
+
 /** How often a session looks whether it is paused and has a continue ticket. */
 const CHECK_EVERY_MS = 15_000
 
@@ -55,10 +58,41 @@ async function readRecord($: EngineInterface, path: string): Promise<Record<stri
 
 const isFuture = (time: unknown) => typeof time === 'number' && time > Date.now()
 
-/** The id of the pause that Clauds asks for now, if it asks for one. */
+/**
+ * The user's limit for the 5-hour window, from the `settings.json` that Clauds writes. The
+ * Python hooks read it by the same rules: no link, one byte order mark, a whole number.
+ */
+export async function fiveHourStop($: EngineInterface): Promise<number> {
+  try {
+    const session = await currentSession($)
+    if (!session) return FIVE_HOUR_STOP
+
+    const path = `${session.folder}/settings.json`
+    const { kind, isLink: linked } = await $.fs.stat(path)
+    if (kind !== 'file' || linked) return FIVE_HOUR_STOP
+
+    const record = JSON.parse((await $.fs.read(path)).replace(/^\uFEFF/, ''))
+    const stop = record?.v === 1 ? record.five_hour_stop : undefined
+
+    return Number.isInteger(stop) && stop >= 50 && stop <= 99 ? stop : FIVE_HOUR_STOP
+  } catch {
+    return FIVE_HOUR_STOP
+  }
+}
+
+/** A switch quits the desktop app only, so only its sessions hear of one. */
+async function isDesktop($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) === 'claude-desktop'
+  } catch {
+    return false
+  }
+}
+
+/** The id of the pause that Clauds asks for now, if it asks this session for one. */
 export async function requestedPause($: EngineInterface): Promise<string | undefined> {
   const session = await currentSession($)
-  if (!session) return undefined
+  if (!session || !(await isDesktop($))) return undefined
 
   const request = await readRecord($, `${session.folder}/request.json`)
   if (typeof request?.id !== 'string' || !request.id) return undefined
@@ -174,11 +208,23 @@ export function forgetSession(): void {
   timer = undefined
 }
 
+/** What the `paused` file of this session says, if it can be read. */
+export async function standingPause($: EngineInterface): Promise<{ cause: unknown; at?: number } | undefined> {
+  const session = await currentSession($)
+  if (!session) return undefined
+
+  const record = await readRecord($, fileOf(session, 'paused'))
+  if (record?.session_id !== session.id) return undefined
+
+  return { cause: record.cause, at: typeof record.at === 'number' ? record.at : undefined }
+}
+
 /**
- * Records that the main conversation was asked to pause.
+ * Records that the main conversation was asked to pause; `at` is given for a pause that goes on
+ * under another cause, so that a log written for it still counts.
  * Only for a notice that was given, so by the copy that holds the session.
  */
-export async function markPaused($: EngineInterface, cause: Cause): Promise<Undo> {
+export async function markPaused($: EngineInterface, cause: Cause, at = Date.now()): Promise<Undo> {
   try {
     const session = await currentSession($)
     if (!session) return nothing
@@ -186,7 +232,7 @@ export async function markPaused($: EngineInterface, cause: Cause): Promise<Undo
 
     const path = fileOf(session, 'paused')
     const previous = await readText($, path)
-    const record = JSON.stringify({ v: 1, session_id: session.id, at: Date.now(), cause })
+    const record = JSON.stringify({ v: 1, session_id: session.id, at, cause })
     if (!(await writeText($, path, record))) return nothing
 
     return async () => void (await restore($, path, record, previous))
