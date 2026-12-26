@@ -14,38 +14,65 @@ enum Demo {
     static let client = Account(id: UUID(uuidString: "03000000-0000-4000-8000-000000000003")!,
                                 name: "Client Project", email: "you@client.example")
 
-    private static func usage(_ fiveHour: Int, _ week: Int, _ fable: Int, minutesLeft: Double) -> Usage {
-        let weekReset = Date().addingTimeInterval(3.4 * 86400)
-        return Usage(limits: [
-            .init(label: "5h", fullName: "5-hour limit", percent: fiveHour,
-                  resetsAt: Date().addingTimeInterval(minutesLeft * 60)),
+    static func usage(_ fiveHour: Int, _ week: Int, _ fable: Int?, minutesLeft: Double,
+                              weekDays: Double = 3.4) -> Usage {
+        // Half a minute more: the texts cut the seconds off.
+        let fiveReset = Date().addingTimeInterval(minutesLeft * 60 + 30)
+        let weekReset = Date().addingTimeInterval(weekDays * 86400)
+        var limits: [Usage.Limit] = [
+            .init(label: "5h", fullName: "5-hour limit", percent: fiveHour, resetsAt: fiveReset),
             .init(label: "Week", fullName: "Weekly limit, all models", percent: week, resetsAt: weekReset),
-            .init(label: "Fable wk", fullName: "Weekly limit, Fable only", percent: fable, resetsAt: weekReset),
-        ], sampledAt: Date(), isLive: true)
+        ]
+        if let fable {
+            limits.append(.init(label: "Fable wk", fullName: "Weekly limit, Fable only", percent: fable, resetsAt: weekReset))
+        }
+        return Usage(limits: limits, sampledAt: Date(), isLive: true)
     }
 
-    private static func store(active: Account, sideBySide: Bool, running: [Account]) -> AccountStore {
-        let store = AccountStore(demo: true)
-        store.applyDemo(
-            accounts: [work, personal, client], activeID: active.id, sideBySide: sideBySide,
-            running: Set(running.map(\.id)),
-            usage: [work.id: usage(72, 41, 18, minutesLeft: 64),
-                    personal.id: usage(12, 6, 3, minutesLeft: 227),
-                    client.id: usage(88, 63, 35, minutesLeft: 19)])
+    /// A store with fake accounts. Each account gets an empty data folder below `root`, so that it counts as
+    /// one that Claude opened before.
+    static func store(_ root: URL, _ accounts: [Account], active: Account?, sideBySide: Bool = false,
+                              running: [Account] = [], usage: [UUID: Usage] = [:], loading: [Account] = [],
+                              states: [UUID: LiveUsage.State] = [:]) throws -> AccountStore {
+        let store = AccountStore(demo: true, root: root)
+        for account in accounts {
+            try FileManager.default.createDirectory(at: store.profileDir(for: account.id), withIntermediateDirectories: true)
+        }
+        store.applyDemo(accounts: accounts, activeID: active?.id, sideBySide: sideBySide,
+                        running: Set(running.map(\.id)), usage: usage, loading: Set(loading.map(\.id)), states: states)
+        // The mode of a new installation.
+        store.setAutoSwitch(.ask)
         return store
     }
 
-    /// Draws the panel at 2x.
-    private static func panel(_ store: AccountStore, dark: Bool) -> NSBitmapImageRep? {
-        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let host = NSHostingView(rootView: MenuContent(store: store)
-            .background(Color(nsColor: .windowBackgroundColor)))
+    private static func readmeStore(_ root: URL, active: Account, sideBySide: Bool = false,
+                                    running: [Account] = []) throws -> AccountStore {
+        try store(root, [work, personal, client], active: active, sideBySide: sideBySide, running: running,
+                  usage: [work.id: usage(72, 41, 18, minutesLeft: 64, weekDays: 2.6),
+                          personal.id: usage(12, 6, 3, minutesLeft: 227, weekDays: 4.4),
+                          client.id: usage(88, 63, 35, minutesLeft: 19, weekDays: 5.7)])
+    }
+
+    /// Draws the panel at 2x. Liquid Glass does not draw in an offscreen view, so the pictures have the
+    /// filled capsules.
+    static func panel(_ store: AccountStore, dark: Bool, highContrast: Bool = false,
+                              maxHeight: CGFloat? = nil) -> NSBitmapImageRep? {
+        let name: NSAppearance.Name = highContrast
+            ? (dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
+            : (dark ? .darkAqua : .aqua)
+        let appearance = NSAppearance(named: name)
+        let host = NSHostingView(rootView: MenuContent(store: store, maxHeight: maxHeight)
+            .environment(\.panelGlass, false)
+            .environment(\.panelSolidLines, highContrast))
         host.appearance = appearance
         let fitting = host.fittingSize
         host.frame = NSRect(x: 0, y: 0, width: fitting.width.rounded(.up), height: fitting.height.rounded(.up))
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = appearance
         window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        // One turn of the run loop: the views that appear change their state then.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         host.layoutSubtreeIfNeeded()
         let size = host.bounds.size
         guard let rep = NSBitmapImageRep(
@@ -56,6 +83,12 @@ enum Demo {
         host.cacheDisplay(in: host.bounds, to: rep)
         return rep
     }
+
+    /// The width of each README picture, and the space above and below the panel.
+    private static let canvasWidth: CGFloat = 470
+    private static let above: CGFloat = 30
+    private static let below: CGFloat = 50
+    private static let captionHeight: CGFloat = 44
 
     /// One picture: soft background, the panel with round corners and a shadow, a caption, and a pointer.
     /// `pointer` is in panel points from the top left of the panel.
@@ -79,7 +112,7 @@ enum Demo {
             : [NSColor(red: 0.99, green: 0.93, blue: 0.86, alpha: 1), NSColor(red: 0.86, green: 0.90, blue: 0.98, alpha: 1)]
         if !clearBackground { NSGradient(colors: colors)?.draw(in: full, angle: -60) }
 
-        let captionHeight: CGFloat = caption == nil ? 0 : 44
+        let top = above + (caption == nil ? 0 : captionHeight)
         if let caption {
             let style = NSMutableParagraphStyle()
             style.alignment = .center
@@ -92,10 +125,9 @@ enum Demo {
         }
 
         let size = panel.size
-        let origin = CGPoint(x: (canvas.width - size.width) / 2, y: canvas.height - captionHeight - 30 - size.height)
+        let origin = CGPoint(x: (canvas.width - size.width) / 2, y: canvas.height - top - size.height)
         let frame = NSRect(origin: origin, size: size)
-        // The offscreen view leaves a thin empty band at its top and bottom. Cut it off.
-        let shape = NSBezierPath(roundedRect: frame.insetBy(dx: 0, dy: 5), xRadius: 18, yRadius: 18)
+        let shape = NSBezierPath(roundedRect: frame, xRadius: PanelChrome.radius, yRadius: PanelChrome.radius)
 
         // Two shadows, as a real macOS window has: a wide soft one and a small close one.
         let fill = dark ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.93, alpha: 1)
@@ -115,6 +147,11 @@ enum Demo {
         shape.addClip()
         panel.draw(in: frame)
         NSGraphicsContext.restoreGraphicsState()
+        // The edge line of PanelChrome.
+        let edge = PanelTheme(dark: dark).edge
+        NSColor(srgbRed: edge.r, green: edge.g, blue: edge.b, alpha: edge.a).setStroke()
+        NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5),
+                     xRadius: PanelChrome.radius, yRadius: PanelChrome.radius).stroke()
         if let pointer {
             let image = NSCursor.arrow.image
             let spot = NSCursor.arrow.hotSpot
@@ -127,7 +164,7 @@ enum Demo {
         return rep
     }
 
-    private static func write(_ rep: NSBitmapImageRep?, to url: URL) throws {
+    static func write(_ rep: NSBitmapImageRep?, to url: URL) throws {
         guard let data = rep?.representation(using: .png, properties: [:]) else {
             throw SwitchError.message("Could not draw \(url.lastPathComponent)")
         }
@@ -136,81 +173,51 @@ enum Demo {
 
     static func renderAll(to dir: URL) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let restartWork = store(active: work, sideBySide: false, running: [])
-        let restartPersonal = store(active: personal, sideBySide: false, running: [])
-        let sideBySide = store(active: personal, sideBySide: true, running: [personal, work])
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clauds-demo-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Check pictures of each state of the panel: `CS_PANEL_CHECK=1 Clauds --render-demo <dir>`.
+        if ProcessInfo.processInfo.environment["CS_PANEL_CHECK"] != nil {
+            try renderStates(to: dir, root: root)
+            return
+        }
+
+        let restartWork = try readmeStore(root, active: work)
+        let restartPersonal = try readmeStore(root, active: personal)
+        let sideBySide = try readmeStore(root, active: personal, sideBySide: true, running: [personal, work])
 
         // Screenshots.
         for dark in [true, false] {
             let suffix = dark ? "dark" : "light"
-            let shot = CGSize(width: 450, height: 590)
-            if let image = panel(restartWork, dark: dark) {
+            for (name, store) in [("panel", restartWork), ("side-by-side", sideBySide)] {
+                guard let image = panel(store, dark: dark) else { continue }
+                let shot = CGSize(width: canvasWidth, height: image.size.height + above + below)
                 try write(scene(image, caption: nil, pointer: nil, dark: dark, canvas: shot, clearBackground: true),
-                          to: dir.appendingPathComponent("panel-\(suffix).png"))
+                          to: dir.appendingPathComponent("\(name)-\(suffix).png"))
             }
-            if let image = panel(sideBySide, dark: dark) {
-                try write(scene(image, caption: nil, pointer: nil, dark: dark, canvas: shot, clearBackground: true),
-                          to: dir.appendingPathComponent("side-by-side-\(suffix).png"))
-            }
-        }
-
-        // Check picture for the loading state: `CS_LOADING_CHECK=1 Clauds --render-demo <dir>`.
-        if ProcessInfo.processInfo.environment["CS_LOADING_CHECK"] != nil {
-            let loading = AccountStore(demo: true)
-            let old = Usage(limits: [.init(label: "5h", fullName: "5-hour limit", percent: 40, resetsAt: nil),
-                                     .init(label: "Week", fullName: "Weekly limit, all models", percent: 22, resetsAt: nil)],
-                            sampledAt: Date().addingTimeInterval(-1500), isLive: false)
-            loading.applyDemo(accounts: [work, personal, client], activeID: work.id, sideBySide: false, running: [],
-                              usage: [personal.id: old, client.id: usage(88, 63, 35, minutesLeft: 19)],
-                              loading: [work.id, personal.id])
-            let failed = AccountStore(demo: true)
-            failed.applyDemo(accounts: [work, personal, client], activeID: work.id, sideBySide: false, running: [],
-                             usage: [personal.id: old],
-                             states: [work.id: .failed("claude.ai did not load"), personal.id: .failed("claude.ai answered 500 (usage)"),
-                                      client.id: .needsSignIn])
-            if let image = panel(failed, dark: false) {
-                try write(scene(image, caption: nil, pointer: nil, dark: false, canvas: CGSize(width: 450, height: 640),
-                                clearBackground: true), to: dir.appendingPathComponent("failed-check.png"))
-            }
-            if let image = panel(loading, dark: true) {
-                try write(scene(image, caption: nil, pointer: nil, dark: true, canvas: CGSize(width: 450, height: 590),
-                                clearBackground: true), to: dir.appendingPathComponent("loading-check.png"))
-            }
-            return
-        }
-
-        // Check picture for a switch that waits: `CS_SWITCH_CHECK=1 Clauds --render-demo <dir>`.
-        if ProcessInfo.processInfo.environment["CS_SWITCH_CHECK"] != nil {
-            let waiting = store(active: client, sideBySide: false, running: [])
-            waiting.applyDemoSwitch(SafeSwitch.Status(stage: .waiting, title: SwitchText.waitingTitle(personal.name),
-                                                      detail: SwitchText.waitingDetail(2)))
-            for dark in [true, false] {
-                if let image = panel(waiting, dark: dark) {
-                    try write(scene(image, caption: nil, pointer: nil, dark: dark, canvas: CGSize(width: 450, height: 660),
-                                    clearBackground: true),
-                              to: dir.appendingPathComponent("switch-check-\(dark ? "dark" : "light").png"))
-                }
-            }
-            return
         }
 
         // GIF: a short tour.
-        let canvas = CGSize(width: 450, height: 630)
         let steps: [(AccountStore, String, CGPoint?, Double)] = [
             (restartWork, "All your Claude accounts in the menu bar", nil, 2.2),
-            (restartWork, "See each limit and when it resets", CGPoint(x: 190, y: 106), 2.4),
-            (restartWork, "Click an account to switch", CGPoint(x: 150, y: 192), 1.8),
-            (restartPersonal, "Claude opens again, signed in", CGPoint(x: 150, y: 192), 2.2),
-            (restartPersonal, "Or turn on Side by Side", CGPoint(x: 312, y: 418), 1.8),
-            (sideBySide, "All accounts open at the same time", CGPoint(x: 312, y: 418), 2.8),
+            (restartWork, "See each limit and when it resets", CGPoint(x: 262, y: 147), 2.4),
+            (restartWork, "Click an account to switch", CGPoint(x: 145, y: 362), 1.8),
+            (restartPersonal, "Claude opens again, signed in", CGPoint(x: 170, y: 68), 2.2),
+            (restartPersonal, "Or turn on Side by Side", CGPoint(x: 340, y: 612), 1.8),
+            (sideBySide, "All accounts open at the same time", CGPoint(x: 340, y: 651), 2.8),
         ]
+        let images = steps.map { panel($0.0, dark: true) }
+        // Every frame has the size of the tallest panel.
+        let tallest = images.compactMap { $0?.size.height }.max() ?? 0
+        let canvas = CGSize(width: canvasWidth, height: tallest + captionHeight + above + below)
         let url = dir.appendingPathComponent("demo.gif")
         guard let gif = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, steps.count, nil) else {
             throw SwitchError.message("Could not make demo.gif")
         }
         CGImageDestinationSetProperties(gif, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        for step in steps {
-            guard let image = panel(step.0, dark: true),
+        for (step, image) in zip(steps, images) {
+            guard let image,
                   let frame = scene(image, caption: step.1, pointer: step.2, dark: true, canvas: canvas),
                   let cg = frame.cgImage else { continue }
             CGImageDestinationAddImage(gif, cg, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: step.3]] as CFDictionary)

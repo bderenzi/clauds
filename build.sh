@@ -51,7 +51,7 @@ ICON_NAME_KEY=""
 ICON_SRC="build/icons/AppIcon.icon"
 mkdir -p "$ICON_SRC/Assets" build/icons/compiled
 cp Resources/AppIcon.icon/icon.json "$ICON_SRC/icon.json"
-cp build/icons/glyph.png "$ICON_SRC/Assets/glyph.png"
+for layer in star orb comet glow; do cp "build/icons/$layer.png" "$ICON_SRC/Assets/$layer.png"; done
 if xcrun --find actool >/dev/null 2>&1 && xcrun actool "$ICON_SRC" --compile build/icons/compiled \
      --app-icon AppIcon --platform macosx --minimum-deployment-target 14.0 \
      --output-partial-info-plist build/icons/compiled/partial.plist >/dev/null 2>&1 \

@@ -104,9 +104,10 @@ struct ClaudsApp {
             Self.printSessions()
             exit(0)
         }
-        // Check: Clauds --auto-switch-check. Tests the auto-switch decision with fake numbers.
+        // Check: Clauds --auto-switch-check. Tests the auto-switch decision and the panel logic with fake numbers.
         if args.count == 2, args[1] == "--auto-switch-check" {
-            let failures = AutoSwitch.selfCheck()
+            let failures = AutoSwitch.selfCheck() + PanelCheck.selfCheck()
+                + MainActor.assumeIsolated { MenuBarIcon.selfCheck() + PanelCheck.viewCheck() }
             failures.forEach { print("FAILED: \($0)") }
             print(failures.isEmpty ? "ok" : "\(failures.count) failed")
             exit(failures.isEmpty ? 0 : 1)
@@ -140,8 +141,7 @@ struct ClaudsApp {
         let store = AccountStore()
         store.refreshUsage()
         store.usePreviewUsage(LiveUsage.savedAnswers(in: store.supportDir.appendingPathComponent("usage-debug.json")))
-        let host = NSHostingView(rootView: MenuContent(store: store)
-            .background(Color(nsColor: .windowBackgroundColor)))
+        let host = NSHostingView(rootView: MenuContent(store: store, savesColors: false))
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -163,169 +163,265 @@ struct ClaudsApp {
 }
 
 struct MenuContent: View {
+    static let width: CGFloat = 380
+
     @ObservedObject var store: AccountStore
+    /// The height that the panel can use below the menu bar. Nil: no limit (the pictures and the checks).
+    var maxHeight: CGFloat? = nil
+    /// False for a picture: it must not change the preferences.
+    var savesColors = true
     @ObservedObject private var updates = Updates.shared
     @State private var startsAtLogin = LoginItem.isOn
+    /// The time of the texts such as "Resets in 2h 10m".
+    @State private var now = Date()
+    @State private var savedColors: [PanelFacts.BadgeColor]?
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.panelSolidLines) private var solidLines
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private let usageTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
-    /// Top group: the current account, or in Side by Side all accounts that have a Claude copy open.
+    /// A card on top: the current account, or in Side by Side each account that has a Claude copy open.
     private func isPrimary(_ account: Account) -> Bool {
         store.sideBySide ? store.runningIDs.contains(account.id) : account.id == store.activeID
     }
 
+    /// One switch at a time.
+    private var switchDisabled: Bool { store.isSwitching || store.switchStatus != nil }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            if let version = updates.pendingVersion {
-                Button { updates.checkNow() } label: {
-                    Notice(icon: "arrow.down.circle.fill", tint: .green,
-                           title: "Version \(version) is ready",
-                           detail: "Click to see what is new and to install it.")
-                }
-                .buttonStyle(.plain)
+        let theme = PanelTheme(dark: colorScheme == .dark, solidLines: solidLines || contrast == .increased,
+                               noTint: reduceTransparency)
+        // The pictures neither read nor keep colors.
+        let colors = PanelFacts.badgeColors(store.accounts.map(\.id),
+                                            saved: savedColors ?? (store.isDemo ? [] : BadgeColorStore.read()))
+        let infos = store.accounts.map { account in
+            info(account, color: colors.first { $0.id == account.id }?.color ?? 0)
+        }
+        // The glow has the color of the current account, and only with a card of an account.
+        let glow = infos.contains { isPrimary($0.account) } ? infos.first { $0.id == store.activeID }?.color : nil
+
+        fitted(column(infos, theme))
+            .frame(width: Self.width)
+            .foregroundStyle(theme.text.color)
+            .background(PanelBackground(color: glow))
+            .environment(\.panelTheme, theme)
+            .onChange(of: colors, initial: true) { _, new in
+                guard !new.isEmpty else { return }
+                savedColors = new
+                if savesColors, !store.isDemo { BadgeColorStore.write(new) }
             }
-            if let status = store.switchStatus, status.stage == .waiting {
+            .onAppear {
+                now = Date()
+                store.refreshUsage()
+                startsAtLogin = LoginItem.isOn
+                updates.refresh()
+                store.refreshRunning()
+            }
+            .onReceive(usageTimer) { time in
+                now = time
+                store.refreshUsage()
+            }
+            .onDisappear { store.clearAutoSwitchNote() }
+    }
+
+    /// With less room than the panel needs, first the list scrolls, and then the whole panel.
+    @ViewBuilder private func fitted(_ column: some View) -> some View {
+        if let maxHeight {
+            ScrollView { column }
+                .scrollIndicators(.never)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: maxHeight)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            column
+        }
+    }
+
+    private func column(_ infos: [AccountInfo], _ theme: PanelTheme) -> some View {
+        let spacing: CGFloat = 12
+        return FitColumn(spacing: spacing, limit: maxHeight.map { $0 - 2 * spacing }) {
+            notices
+            if infos.isEmpty {
+                welcome(theme)
+            } else {
+                accounts(infos, theme)
+            }
+            footer(theme)
+        }
+        .padding(spacing)
+    }
+
+    @ViewBuilder private var notices: some View {
+        if let version = updates.pendingVersion {
+            Button { updates.checkNow() } label: {
+                Notice(icon: "arrow.down.circle.fill", tint: .green,
+                       title: "Version \(version) is ready",
+                       detail: "Click to see what is new and to install it.")
+            }
+            .buttonStyle(CardButtonStyle())
+        }
+        if let status = store.switchStatus {
+            switch status.stage {
+            case .asking:
+                // The accounts are disabled now, and the question can be out of sight.
+                Notice(icon: "questionmark.bubble", tint: .blue, title: "Clauds has a question for you",
+                       actions: [("Show", { QuestionWindow.bringToFront() })])
+            case .waiting:
                 Notice(icon: "hourglass", tint: .blue, title: status.title, detail: status.detail,
                        actions: [("Switch Now", { store.switchWithoutWaiting() }),
                                  ("Cancel", { store.cancelSwitch() })])
+            case .switching:
+                EmptyView()
             }
-            if let note = store.autoSwitchNote {
-                Notice(icon: "arrow.triangle.2.circlepath", tint: .blue, title: note.title, detail: note.detail)
-            }
-            if store.accounts.isEmpty {
-                Text("No accounts yet").font(.headline)
-                Text("Save the login that the Claude app has now. Then add your other accounts.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Save Current Claude Login as Account…") { adoptCurrent() }
-            } else {
-                if store.activeID == nil {
-                    Button("Save Current Claude Login as Account…") { adoptCurrent() }
-                        .disabled(store.isMoving)
-                }
-                let primary = store.accounts.filter { isPrimary($0) }
-                let others = store.accounts.filter { !isPrimary($0) }
-                if !primary.isEmpty {
-                    SectionTitle(store.sideBySide ? "OPEN ACCOUNTS" : "CURRENT ACCOUNT")
-                    CardGroup { rows(primary) }
-                }
-                if !others.isEmpty {
-                    SectionTitle("SAVED ACCOUNTS")
-                    CardGroup { rows(others) }
-                }
-
-                VStack(spacing: 6) {
-                    Toggle(isOn: Binding(get: { store.sideBySide }, set: { setSideBySide($0) })) {
-                        Text("Side by Side (no restart)").frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    Toggle(isOn: Binding(get: { store.sessionsAreShared }, set: { setShareSessions($0) })) {
-                        Text(store.sideBySide ? "Share Code Sessions (risky in Side by Side)" : "Share Code Sessions")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 12))
-                .disabled(store.isMoving)
-                .padding(.horizontal, 4)
-                .padding(.top, 4)
-            }
-
-            Divider()
-
-            HStack {
-                if !store.accounts.isEmpty {
-                    Button { addAccount() } label: { Label("Add Account", systemImage: "plus") }
-                        .buttonStyle(.borderless)
-                }
-                Spacer()
-                if store.isMoving { ProgressView().controlSize(.small) }
-                Menu {
-                    if store.sessionsAreShared {
-                        Button("Share Code Sessions Now (Restarts Claude)") { syncSessions() }
-                            .disabled(store.isMoving)
-                    }
-                    Toggle("Start at Login", isOn: Binding(
-                        get: { startsAtLogin },
-                        set: { on in
-                            if let error = LoginItem.set(on) { Prompt.error(error) }
-                            startsAtLogin = LoginItem.isOn
-                        }))
-                    Picker("Auto-Switch Near a Limit", selection: Binding(
-                        get: { store.autoSwitch }, set: { setAutoSwitch($0) })) {
-                        ForEach(AutoSwitch.Mode.allCases) { Text($0.title).tag($0) }
-                    }
-                    .disabled(store.sideBySide || store.accounts.count < 2 || store.isMoving)
-                    if updates.isAvailable {
-                        Button("Check for Updates…") { updates.checkNow() }
-                        Toggle("Check for Updates Automatically", isOn: $updates.checksAutomatically)
-                        Divider()
-                    }
-                    Button("Show Saved Accounts in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([store.profilesDir])
-                    }
-                    Button("Open Claude") { store.openClaude() }
-                        .disabled(store.isMoving)
-                    Divider()
-                    Button("About Clauds") { About.show() }
-                    // From the run loop: a delayed quit from the main queue would stop the switch that it waits for.
-                    Button("Quit Clauds") { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 4)
         }
-        .padding(12)
-        .frame(width: 350)
-        .onAppear {
-            store.refreshUsage()
-            startsAtLogin = LoginItem.isOn
-            updates.refresh()
-            store.refreshRunning()
+        if let note = store.autoSwitchNote {
+            Notice(icon: "arrow.triangle.2.circlepath", tint: .blue, title: note.title, detail: note.detail)
         }
-        .onReceive(usageTimer) { _ in store.refreshUsage() }
-        .onDisappear { store.clearAutoSwitchNote() }
     }
 
-    @ViewBuilder
-    private func rows(_ list: [Account]) -> some View {
-        ForEach(Array(list.enumerated()), id: \.element.id) { index, account in
-            if index > 0 { Divider().padding(.leading, 56) }
-            AccountRow(
-                account: account,
-                usage: store.usage[account.id],
-                isOpen: store.sideBySide && store.runningIDs.contains(account.id),
-                needsSignIn: store.liveState[account.id] == .needsSignIn,
-                isLoading: store.loadingIDs.contains(account.id),
-                failure: store.liveState[account.id]?.failureText,
-                // One switch at a time.
-                disabled: store.isSwitching || store.switchStatus != nil,
-                onSelect: { store.sideBySide ? show(account) : switchTo(account) }
-            ) {
-                if let state = store.liveState[account.id], state != .ok {
-                    if state != .needsSignIn {
-                        Button("Load Usage Again") { store.refreshLiveUsage(force: true) }
-                    }
-                    Button("Sign In for Live Usage…") { signInForUsage(account) }
-                    Divider()
-                }
-                Button("Open Chats in Window") { ChatWindows.shared.open(account) }
-                Button("New Chat in Window") { ChatWindows.shared.open(account, path: "/new") }
-                Divider()
-                Button("Rename…") { rename(account) }
-                Button("Set Email…") { setEmail(account) }
-                Button("Move Up") { store.move(account, by: -1) }
-                Button("Move Down") { store.move(account, by: 1) }
-                Divider()
-                Button("Remove…") { remove(account) }
-                    .disabled(account.id == store.activeID || store.isMoving)
+    /// The panel before the first account.
+    private func welcome(_ theme: PanelTheme) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No accounts yet").font(.headline)
+            Text("Save the login that the Claude app has now. Then add your other accounts.")
+                .font(.caption).foregroundStyle(theme.dim.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Save Current Claude Login as Account…") { adoptCurrent() }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panelCard(theme)
+    }
+
+    @ViewBuilder private func accounts(_ infos: [AccountInfo], _ theme: PanelTheme) -> some View {
+        if store.activeID == nil {
+            Button("Save Current Claude Login as Account…") { adoptCurrent() }
+                .disabled(store.isMoving)
+        }
+        let suggestion = PanelFacts.shown(
+            AutoSwitch.suggestion(
+                accounts: store.accounts, activeID: store.activeID, usage: store.usage, now: now,
+                withoutData: store.accountsWithoutData, sideBySide: store.sideBySide),
+            others: store.accounts.filter { $0.id != store.activeID }.map { store.usage[$0.id] }, now: now)
+        let next = named(by: suggestion, infos)
+        ForEach(infos.filter { isPrimary($0.account) }) { info in
+            HeroCard(info: info, status: store.sideBySide ? "Open now" : "In use now", compact: store.sideBySide,
+                     suggestion: suggestion, next: next, now: now, disabled: switchDisabled,
+                     onSelect: { select(info.account) }, onSwitch: { switchTo($0) }) {
+                accountMenu(info.account)
             }
         }
+        let others = infos.filter { !isPrimary($0.account) }
+        if !others.isEmpty {
+            OtherAccountsCard(infos: others, now: now, disabled: switchDisabled, fitsScreen: maxHeight != nil,
+                              showsMenus: NSApplication.shared.isFullKeyboardAccessEnabled,
+                              onSelect: { select($0) }) { accountMenu($0) }
+                .layoutValue(key: FitColumn.GivesWay.self, value: true)
+        }
+        let resets = PanelFacts.weekResets(store.accounts, usage: store.usage, now: now)
+        if resets.count >= 2 {
+            WeekCard(resets: resets, infos: infos, now: now)
+        }
+        SettingsCard(
+            mode: store.autoSwitch,
+            modeDisabled: store.sideBySide || store.accounts.count < 2 || store.isMoving,
+            onMode: { setAutoSwitch($0) },
+            sideBySide: Binding(get: { store.sideBySide }, set: { setSideBySide($0) }),
+            shared: Binding(get: { store.sessionsAreShared }, set: { setShareSessions($0) }),
+            disabled: store.isMoving)
+    }
+
+    /// The account that the suggestion names.
+    private func named(by suggestion: AutoSwitch.Suggestion?, _ infos: [AccountInfo]) -> AccountInfo? {
+        switch suggestion {
+        case .ready(let account), .firstBack(let account, _): return infos.first { $0.id == account.id }
+        case nil: return nil
+        }
+    }
+
+    private func footer(_ theme: PanelTheme) -> some View {
+        HStack {
+            if !store.accounts.isEmpty {
+                Button { addAccount() } label: {
+                    Label("Add account", systemImage: "plus")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(CardButtonStyle())
+            }
+            Spacer()
+            if store.isMoving { ProgressView().controlSize(.small) }
+            Menu {
+                if store.sessionsAreShared {
+                    Button("Share Code Sessions Now (Restarts Claude)") { syncSessions() }
+                        .disabled(store.isMoving)
+                }
+                Toggle("Start at Login", isOn: Binding(
+                    get: { startsAtLogin },
+                    set: { on in
+                        if let error = LoginItem.set(on) { Prompt.error(error) }
+                        startsAtLogin = LoginItem.isOn
+                    }))
+                if updates.isAvailable {
+                    Button("Check for Updates…") { updates.checkNow() }
+                    Toggle("Check for Updates Automatically", isOn: $updates.checksAutomatically)
+                    Divider()
+                }
+                Button("Show Saved Accounts in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([store.profilesDir])
+                }
+                Button("Open Claude") { store.openClaude() }
+                    .disabled(store.isMoving)
+                Divider()
+                Button("About Clauds") { About.show() }
+                // From the run loop: a delayed quit from the main queue would stop the switch that it waits for.
+                Button("Quit Clauds") { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 14))
+                    .foregroundStyle(theme.dim.color)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("More")
+        }
+        .foregroundStyle(theme.dim.color)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 2)
+    }
+
+    private func info(_ account: Account, color: Int) -> AccountInfo {
+        AccountInfo(account: account, color: color, usage: store.usage[account.id],
+                    needsSignIn: store.liveState[account.id] == .needsSignIn,
+                    isLoading: store.loadingIDs.contains(account.id),
+                    failure: store.liveState[account.id]?.failureText)
+    }
+
+    @ViewBuilder private func accountMenu(_ account: Account) -> some View {
+        if let state = store.liveState[account.id], state != .ok {
+            if state != .needsSignIn {
+                Button("Load Usage Again") { store.refreshLiveUsage(force: true) }
+            }
+            Button("Sign In for Live Usage…") { signInForUsage(account) }
+            Divider()
+        }
+        Button("Open Chats in Window") { ChatWindows.shared.open(account) }
+        Button("New Chat in Window") { ChatWindows.shared.open(account, path: "/new") }
+        Divider()
+        Button("Rename…") { rename(account) }
+        Button("Set Email…") { setEmail(account) }
+        Button("Move Up") { store.move(account, by: -1) }
+        Button("Move Down") { store.move(account, by: 1) }
+        Divider()
+        Button("Remove…") { remove(account) }
+            .disabled(account.id == store.activeID || store.isMoving)
     }
 
     // MARK: Actions
@@ -390,6 +486,11 @@ struct MenuContent: View {
 
     private func show(_ account: Account) {
         Prompt.attempt { try await store.showSideBySide(account) }
+    }
+
+    /// A click on a card or a row.
+    private func select(_ account: Account) {
+        if store.sideBySide { show(account) } else { switchTo(account) }
     }
 
     private func setSideBySide(_ on: Bool) {
@@ -543,7 +644,7 @@ enum LoginItem {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Start Clauds at login?"
-        alert.informativeText = "Clauds can start by itself when you log in to your Mac. You can change this later in the … menu of the panel."
+        alert.informativeText = "Clauds can start by itself when you log in to your Mac. You can change this later in the gear menu of the panel."
         alert.addButton(withTitle: "Start at Login")
         alert.addButton(withTitle: "Not Now")
         guard alert.runModal() == .alertFirstButtonReturn else { return }

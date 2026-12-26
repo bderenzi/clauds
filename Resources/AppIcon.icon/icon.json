@@ -3,18 +3,38 @@
     {
       "value" : {
         "linear-gradient" : [
-          "srgb:0.93000,0.58000,0.40000,1.00000",
-          "srgb:0.74000,0.34000,0.21000,1.00000"
-        ]
+          "srgb:0.20000,0.14510,0.49020,1.00000",
+          "srgb:0.05098,0.04314,0.14902,1.00000"
+        ],
+        "orientation" : {
+          "start" : {
+            "x" : 0.5,
+            "y" : 0
+          },
+          "stop" : {
+            "x" : 0.5,
+            "y" : 1
+          }
+        }
       }
     },
     {
       "appearance" : "dark",
       "value" : {
         "linear-gradient" : [
-          "srgb:0.93000,0.58000,0.40000,1.00000",
-          "srgb:0.74000,0.34000,0.21000,1.00000"
-        ]
+          "srgb:0.09804,0.10196,0.17647,1.00000",
+          "srgb:0.01961,0.02353,0.03529,1.00000"
+        ],
+        "orientation" : {
+          "start" : {
+            "x" : 0.5,
+            "y" : 0
+          },
+          "stop" : {
+            "x" : 0.5,
+            "y" : 1
+          }
+        }
       }
     }
   ],
@@ -22,18 +42,73 @@
     {
       "layers" : [
         {
-          "glass" : false,
-          "image-name" : "glyph.png",
-          "name" : "glyph"
+          "image-name" : "star.png",
+          "name" : "star",
+          "glass" : false
         }
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.5
+        "opacity" : 0
       },
+      "specular" : false,
       "translucency" : {
         "enabled" : false,
-        "value" : 0.5
+        "value" : 0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "orb.png",
+          "name" : "orb",
+          "glass" : true
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.6
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "comet.png",
+          "name" : "comet",
+          "glass" : true
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.6
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "glow.png",
+          "name" : "glow",
+          "glass" : false
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0
       }
     }
   ],

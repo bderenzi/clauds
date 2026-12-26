@@ -22,6 +22,8 @@ struct SwitchQuestion: Equatable {
 @MainActor
 final class QuestionWindow: NSObject {
     let alert = NSAlert()
+    /// The question on the screen, so that the panel can bring it to the front.
+    private(set) static weak var onScreen: QuestionWindow?
     private var question: SwitchQuestion
     private let answer: (SwitchQuestion.Choice) -> Void
 
@@ -41,10 +43,17 @@ final class QuestionWindow: NSObject {
         }
     }
 
+    /// A window that the panel can bring to the front until it closes. It is not on the screen yet.
+    static func open(_ question: SwitchQuestion, answer: @escaping (SwitchQuestion.Choice) -> Void) -> QuestionWindow {
+        let window = QuestionWindow(question, answer: answer)
+        onScreen = window
+        return window
+    }
+
     /// What it returns also keeps the window in memory, so keep it.
     static func show(_ question: SwitchQuestion, afterClick: Bool,
                      answer: @escaping (SwitchQuestion.Choice) -> Void) -> SafeSwitch.Shown {
-        let window = QuestionWindow(question, answer: answer)
+        let window = open(question, answer: answer)
         window.present(afterClick: afterClick)
         return SafeSwitch.Shown(change: { window.change($0) }, close: { window.close() })
     }
@@ -87,7 +96,17 @@ final class QuestionWindow: NSObject {
         }
     }
 
-    func close() { alert.window.orderOut(nil) }
+    func close() {
+        if Self.onScreen === self { Self.onScreen = nil }
+        alert.window.orderOut(nil)
+    }
+
+    /// "Show" in the panel: the open question comes to the front and takes the keyboard.
+    static func bringToFront() {
+        guard let onScreen else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        onScreen.alert.window.makeKeyAndOrderFront(nil)
+    }
 
     @objc private func press(_ sender: NSButton) {
         // The answer closes the window, and with that the last other reference to this object.

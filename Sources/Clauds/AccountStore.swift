@@ -442,9 +442,12 @@ final class AccountStore: ObservableObject {
         .init(accounts: accounts, activeID: activeID, usage: usage, mode: autoSwitch,
               sideBySide: sideBySide, shared: sessionsAreShared, claudeIsOpen: isClaudeRunning,
               isSwitching: isSwitching,
-              withoutData: Set(accounts.map(\.id).filter {
-                  $0 != activeID && !fm.fileExists(atPath: profileDir(for: $0).path)
-              }))
+              withoutData: accountsWithoutData)
+    }
+
+    /// Accounts that Claude never opened: they have no data folder, so no switch goes there by itself.
+    var accountsWithoutData: Set<UUID> {
+        Set(accounts.map(\.id).filter { $0 != activeID && !fm.fileExists(atPath: profileDir(for: $0).path) })
     }
 
     /// A click on an account. Claude quits only when the sessions are ready or the user says so.
