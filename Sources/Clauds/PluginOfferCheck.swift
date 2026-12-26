@@ -106,19 +106,21 @@ enum PluginOfferCheck {
             ("no program", facts(program: false), .noProgram),
             ("an old copy and no program", facts(personal: .version("1.6.0"), program: false), .noProgram),
             ("claude.ai for all accounts", facts(organization: ["1.7.0", "1.7.0"]),
-             .organization(version: "1.7.0", canInstall: false)),
+             .organization(newest: "1.7.0", oldest: "1.7.0", canInstall: false)),
             ("claude.ai for some accounts", facts(organization: ["1.7.0", nil]),
-             .organization(version: "1.7.0", canInstall: true)),
-            ("the oldest claude.ai copy counts", facts(organization: ["1.7.0", "1.6.0", nil]),
-             .organization(version: "1.6.0", canInstall: true)),
+             .organization(newest: "1.7.0", oldest: "1.7.0", canInstall: true)),
+            ("the newest and the oldest claude.ai copy", facts(organization: ["1.6.0", "1.7.0", "1.6.5", nil]),
+             .organization(newest: "1.7.0", oldest: "1.6.0", canInstall: true)),
+            ("one claude.ai copy before 1.6.0, and an account without one", facts(organization: ["1.7.0", "1.5.0", nil]),
+             .organization(newest: "1.7.0", oldest: "1.5.0", canInstall: false)),
             ("a claude.ai copy before 1.6.0", facts(organization: ["1.5.0", nil]),
-             .organization(version: "1.5.0", canInstall: false)),
+             .organization(newest: "1.5.0", oldest: "1.5.0", canInstall: false)),
             ("some accounts, and a personal copy that is up to date",
              facts(personal: .version("1.7.0"), organization: ["1.7.0", nil]),
-             .organization(version: "1.7.0", canInstall: false)),
+             .organization(newest: "1.7.0", oldest: "1.7.0", canInstall: false)),
             ("some accounts, and an old personal copy",
              facts(personal: .version("1.6.0"), organization: ["1.6.0", nil]),
-             .organization(version: "1.6.0", canInstall: true)),
+             .organization(newest: "1.6.0", oldest: "1.6.0", canInstall: true)),
         ]
         for (name, value, window) in byHand {
             expect("by hand, \(name)", Plugin.byHand(value) == window)
@@ -131,11 +133,15 @@ enum PluginOfferCheck {
         expect("the offer's buttons", titles(message(.offer)) == ["Install for Me", "For My Organization…", "Not Now"])
         expect("the update names both versions", message(.update(old: "1.6.0")).text
                == "Clauds comes with version 1.7.0. You have version 1.6.0.")
-        expect("claude.ai, up to date", message(.organization(version: "1.7.0", canInstall: false)).text
+        expect("claude.ai, up to date", message(.organization(newest: "1.7.0", oldest: "1.7.0", canInstall: false)).text
                == "Version 1.7.0 comes from claude.ai.")
-        let older = message(.organization(version: "1.6.0", canInstall: true))
+        let older = message(.organization(newest: "1.6.0", oldest: "1.6.0", canInstall: true))
         expect("claude.ai, older, and not all accounts", older.text == "Version 1.6.0 comes from claude.ai. Clauds comes with version 1.7.0. A person who manages the organization can upload it.\n\nNot all of your accounts have it. Install for Me adds it for all Claude accounts on this Mac."
                && titles(older) == ["OK", "For My Organization…", "Install for Me"])
+        expect("claude.ai, up to date, and an account with an old copy",
+               message(.organization(newest: "1.7.0", oldest: "1.5.0", canInstall: false)).text == "Version 1.7.0 comes from claude.ai.\n\nAt least one of your accounts still has version 1.5.0 on this Mac. When you open Claude with that account, Claude gets the version that its organization has.")
+        expect("claude.ai, older, an older copy, and not all accounts",
+               message(.organization(newest: "1.6.1", oldest: "1.6.0", canInstall: true)).text == "Version 1.6.1 comes from claude.ai. Clauds comes with version 1.7.0. A person who manages the organization can upload it.\n\nAt least one of your accounts still has version 1.6.0 on this Mac. When you open Claude with that account, Claude gets the version that its organization has.\n\nNot all of your accounts have it. Install for Me adds it for all Claude accounts on this Mac.")
 
         let home = "/Users/someone"
         expect("the home folder is ~", Plugin.shortError("\(home)/.claude is not there\n", home: home)

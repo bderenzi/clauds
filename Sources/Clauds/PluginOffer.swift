@@ -295,8 +295,9 @@ enum Plugin {
         case offer
         case update(old: String)
         case installed(version: String)
-        /// `version`: the oldest one of the accounts, which is the one that needs an upload.
-        case organization(version: String, canInstall: Bool)
+        /// The newest and the oldest copy among the accounts. Claude updates the copy of an account only while that
+        /// account is in use, so an old copy does not say that its organization needs an upload.
+        case organization(newest: String, oldest: String, canInstall: Bool)
         case noProgram
     }
 
@@ -320,11 +321,11 @@ enum Plugin {
     /// The window of the menu item.
     static func byHand(_ facts: Facts) -> Window {
         let copies = facts.organization.compactMap { $0 }
-        if let oldest = copies.min(by: isOlder) {
+        if let newest = copies.max(by: isOlder), let oldest = copies.min(by: isOlder) {
             // A personal copy next to an older copy than 1.6.0 would speak two times.
             let canInstall = facts.upToDate == nil && copies.count < facts.organization.count
                 && !isOlder(oldest, than: firstThatShares)
-            return .organization(version: oldest, canInstall: canInstall)
+            return .organization(newest: newest, oldest: oldest, canInstall: canInstall)
         }
         if let version = facts.upToDate { return .installed(version: version) }
         guard facts.hasProgram else { return .noProgram }
@@ -368,10 +369,13 @@ enum Plugin {
             return Message(title: "The work log plugin is installed",
                            text: "Version \(version), for all Claude accounts on this Mac.",
                            buttons: [ok, forOrganization])
-        case .organization(let version, let canInstall):
-            var text = "Version \(version) comes from claude.ai."
-            if isOlder(version, than: bundled) {
+        case .organization(let newest, let oldest, let canInstall):
+            var text = "Version \(newest) comes from claude.ai."
+            if isOlder(newest, than: bundled) {
                 text += " Clauds comes with version \(bundled). A person who manages the organization can upload it."
+            }
+            if isOlder(oldest, than: newest) {
+                text += "\n\nAt least one of your accounts still has version \(oldest) on this Mac. When you open Claude with that account, Claude gets the version that its organization has."
             }
             if canInstall {
                 text += "\n\nNot all of your accounts have it. Install for Me adds it for all Claude accounts on this Mac."

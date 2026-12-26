@@ -308,8 +308,10 @@ ask again for the same version. The gear menu always has the item "Work Log Plug
 - **Organization:** only an owner can add it for everyone. Clauds shows the zip in the Finder and opens
   claude.ai, where the owner uploads it.
 - If a copy from claude.ai exists on this Mac, the offer does not come by itself. The menu item says which
-  version is there. If some accounts do not have that copy, it can also install the personal copy, but only if
-  each copy from claude.ai is 1.6.0 or newer, because older versions do not know the rule for two copies.
+  version is there. Each account has its own copy, and Claude updates it only while that account is in use. So the
+  menu item names the newest copy, and also the oldest one if they differ. If some accounts do not have a copy, it
+  can also install the personal copy, but only if each copy from claude.ai is 1.6.0 or newer, because older versions
+  do not know the rule for two copies.
 - The offer does not come while a switch runs or waits, or while a different question of Clauds is open. Then it
   comes later.
 - An installation of the old app name, Claude Switcher, keeps its old data folder until a start while Claude is
