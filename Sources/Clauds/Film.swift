@@ -2,19 +2,14 @@ import AppKit
 import SwiftUI
 
 /// The film for the README and the update window. The panel, the icon, and the menu bar mark are the real ones.
-/// The accounts are not. To make it (`img2webp` comes with `brew install webp`):
-///
-///     mkdir -p build/film
-///     CS_FILM=30 .build/release/Clauds --render-demo build/film
-///     img2webp -loop 0 -min_size -lossy -q 72 -m 4 -d 33 build/film/f*.png -o docs/images/film.webp
-///
-/// `CS_FILM` is the number of pictures for each second. The README has the film with 60 and `-d 17`. The update
-/// window has `film-small.webp`, with 30 and `-d 33`: first make the pictures smaller with
-/// `sips -z 400 640 build/film/f*.png`.
+/// The accounts are not. `docs/film.sh` makes both files: `film.webp` for the README, and `film-small.webp` for the
+/// update window. `CS_FILM` is the number of pictures for each second.
 enum Film {
     static let size = CGSize(width: 1200, height: 750)
+    /// The scenes about the work log are `logLength` long and come at `logStart`. The clock of all other scenes stops there.
+    private static let logStart = 19.45, logLength = 9.2
     /// The story ends here. Then the icon draws itself again for the next round.
-    private static let story = 26.0
+    private static let story = 26.0 + logLength
     /// The film starts with the finished title, and holds it. So its first picture is a good still picture, and
     /// the end meets the start.
     private static let title = 2.2, hold = 1.0
@@ -259,11 +254,15 @@ enum Film {
             c.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
             let s = Stage(c: c)
-            intro(s, t)
-            panel(s, t, art)
-            saving(s, t)
-            question(s, t, art)
-            menuBar(s, t)
+            let main = t < logStart ? t : max(logStart, t - logLength)
+            // The panel stays dark from the work log until the question comes.
+            let dark = main < 20.3 ? ease(part(t, logStart, logStart + 0.7)) : 0
+            intro(s, main)
+            panel(s, main, art, dark: dark)
+            saving(s, main)
+            workLog(s, t - logStart, art)
+            question(s, main, art)
+            menuBar(s, main)
             NSGraphicsContext.current = nil
         }
     }
@@ -288,7 +287,7 @@ enum Film {
         }
     }
 
-    private static func panel(_ s: Stage, _ t: Double, _ art: Assets) {
+    private static func panel(_ s: Stage, _ t: Double, _ art: Assets, dark: Double) {
         s.words(["Every limit.", "One look."], "5-hour, weekly, and model limits of all your accounts, with their reset times.",
                 t: t, from: 3.4, to: 8.5)
         s.words(["It knows", "who is next."], "The account with room now, whose unused week would be lost first.",
@@ -300,7 +299,7 @@ enum Film {
                                   height: Double(image.height) / 2 * place.scale), shadow: true)
         }
         let step = Int((part(t, 4.0, 5.6) * Double(art.filling.count - 1)).rounded())
-        let dim = max(during(t, 12.3, 17.9, fade: 0.7), during(t, 19.5, 24, fade: 0.7))
+        let dim = max(dark, during(t, 12.3, 17.9, fade: 0.7), during(t, 19.5, 24, fade: 0.7))
         s.faded(1 - 0.72 * dim) {
             let after = ease(part(t, 17.2, 17.9))
             if after < 1 { draw(t < 12.1 ? art.filling[step] : art.waiting) }
@@ -327,7 +326,7 @@ enum Film {
     }
 
     private static func saving(_ s: Stage, _ t: Double) {
-        s.words(["Your work", "is saved first."], "Claude Code sessions save their work and pause. Then Clauds switches.",
+        s.words(["Your sessions", "come with you."], "They save their work and pause. Then they go on in the next account.",
                 t: t, from: 12.6, to: 19.4)
         for (i, name) in ["Fix the login page", "Write the tests", "Plan the release"].enumerated() {
             let start = 12.8 + 0.13 * Double(i), saved = 14.0 + 0.55 * Double(i)
@@ -382,8 +381,75 @@ enum Film {
         }
     }
 
+    /// What the plugin writes down, and then what Clauds and the plugin do together. `t` starts at 0 here.
+    private static func workLog(_ s: Stage, _ t: Double, _ art: Assets) {
+        guard t > 0, t < logLength else { return }
+        s.words(["A log of", "every session."], "The work log plugin writes down what the session must not forget.", t: t, from: 0.15, to: 4.3)
+        s.words(["Better", "together."], "Clauds and the plugin. Claude does not start again from zero.", t: t, from: 4.4, to: 9.1)
+
+        let come = pop(part(t, 0.3, 1.2)), leave = ease(part(t, 3.9, 4.4))
+        s.faded(part(t, 0.3, 0.6) * (1 - leave)) {
+            let page = CGRect(x: 640 + 90 * (1 - come), y: 128 - 24 * leave, width: 480, height: 494)
+            s.card(page, radius: 30)
+            logMark(s, center: CGPoint(x: page.minX + 62, y: page.minY + 62), side: 60)
+            s.text("Work log", 27, .bold, at: CGPoint(x: page.minX + 110, y: page.minY + 28), rounded: true)
+            s.text("Fix the login page", 19, .regular, at: CGPoint(x: page.minX + 110, y: page.minY + 65), color: NSColor(white: 1, alpha: 0.62))
+            let lines = [("Goal", "People can log in on a phone."), ("State", "The page works. Two tests fail."),
+                         ("Decision", "Keep the old address."), ("Next step", "Repair the two tests.")]
+            for (i, line) in lines.enumerated() {
+                let start: Double = 1.0 + 0.55 * Double(i), row: Double = 122 + 90 * Double(i)
+                let y: Double = page.minY + row
+                s.faded(part(t, start, start + 0.2)) {
+                    s.text(line.0, 17, .semibold, at: CGPoint(x: page.minX + 34, y: y), color: NSColor(srgbRed: 1, green: 0.62, blue: 0.68, alpha: 1))
+                    let shown = Int((part(t, start + 0.05, start + 0.6) * Double(line.1.count)).rounded())
+                    s.text(String(line.1.prefix(shown)), 23, .medium, at: CGPoint(x: page.minX + 34, y: y + 25), width: 430)
+                }
+            }
+        }
+
+        let steps = [(true, "Sees that a limit is near"), (false, "Saves the work and pauses"),
+                     (true, "Switches the account"), (false, "Continues the work")]
+        for (i, step) in steps.enumerated() {
+            let start = 4.6 + 0.6 * Double(i), end = 8.6 + 0.05 * Double(i)
+            let come = pop(part(t, start, start + 0.9)), leave = ease(part(t, end, end + 0.4))
+            s.faded(part(t, start, start + 0.3) * (1 - leave)) {
+                let x: Double = 640 + 90 * (1 - come), y: Double = 150 + 114 * Double(i) - 24 * leave
+                let rect = CGRect(x: x, y: y, width: 480, height: 98)
+                s.card(rect, radius: 24)
+                let middle = CGPoint(x: rect.minX + 54, y: rect.midY)
+                if step.0 {
+                    s.image(art.icon, CGRect(x: middle.x - 36, y: middle.y - 36, width: 72, height: 72))
+                } else {
+                    logMark(s, center: middle, side: 58)
+                }
+                s.text(step.0 ? "Clauds" : "Work log plugin", 18, .medium, at: CGPoint(x: rect.minX + 104, y: rect.minY + 18),
+                       color: NSColor(white: 1, alpha: 0.6))
+                s.text(step.1, 24, .semibold, at: CGPoint(x: rect.minX + 104, y: rect.minY + 43), width: 370)
+            }
+        }
+    }
+
+    /// The sign of the plugin in the film: a page with lines.
+    private static func logMark(_ s: Stage, center: CGPoint, side: Double) {
+        let c = s.c, half = side / 2
+        let shape = CGRect(x: center.x - half, y: center.y - half, width: side, height: side)
+        c.addPath(CGPath(roundedRect: shape, cornerWidth: side * 0.25, cornerHeight: side * 0.25, transform: nil))
+        c.setFillColor(CGColor(srgbRed: 0.45, green: 0.32, blue: 0.98, alpha: 1))
+        c.fillPath()
+        c.setStrokeColor(CGColor(gray: 1, alpha: 0.95))
+        c.setLineWidth(side * 0.075)
+        c.setLineCap(.round)
+        for (i, length) in [0.48, 0.48, 0.28].enumerated() {
+            let row: Double = side * 0.18 * Double(i - 1)
+            let y: Double = center.y + row, x: Double = center.x - side * 0.24
+            c.move(to: CGPoint(x: x, y: y))
+            c.addLine(to: CGPoint(x: x + side * length, y: y))
+        }
+        c.strokePath()
+    }
+
     private static func question(_ s: Stage, _ t: Double, _ art: Assets) {
-        s.words(["Near a limit?", "It asks you."], "Off, Ask, or Always. You also choose the limit.", t: t, from: 19.7, to: 23.0)
+        s.words(["Near a limit?", "It switches."], "By itself, or only after your yes. You also choose the limit.", t: t, from: 19.7, to: 23.0)
         let come = pop(part(t, 20.0, 20.9)), leave = ease(part(t, 22.6, 23.0))
         guard come > 0, leave < 1 else { return }
         s.faded(part(t, 20.0, 20.25) * (1 - leave)) {

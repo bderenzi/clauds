@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/film.webp" width="900" alt="A film of Clauds: the 5-hour limit fills up, Clauds suggests the next account, the sessions save their work, Claude opens with that account, and the sessions continue">
+  <img src="docs/images/film.webp" width="900" alt="A film of Clauds: the 5-hour limit fills up, Clauds suggests the next account, the sessions save their work, Claude opens with that account, and the sessions continue. Then: the work log of a session, and how Clauds and the work log plugin work together">
 </p>
 
 > [!IMPORTANT]
@@ -79,6 +79,32 @@ To set it up, one time:
 
 You stay in control: with **Ask**, nothing switches without your click. Read
 [what to know about the terms](#near-a-limit-off-ask-or-always) before you choose **Always**.
+
+### Clauds and the work log plugin
+
+Clauds knows your accounts. The [work log plugin](#the-work-log-plugin) knows what your sessions do. Together they
+move your work from one account to the next:
+
+| | Clauds | The work log plugin |
+| --- | --- | --- |
+| Where it runs | In the menu bar | In each Code session |
+| Before a switch | Sees that a limit is near, and tells the sessions | Asks Claude to write down the goal, the state, the decisions, and the next steps, and to pause |
+| The switch | Waits until all sessions are ready, then opens the next account | Tells Clauds when a session is ready |
+| After the switch | Tells the plugin which sessions can go on | Gives Claude the log back, and the session continues |
+
+What you get:
+
+- **The limit does not cut off your work.** Sessions save it first.
+- **You do not have to explain it again.** Each session knows its goal and its next step.
+- **You do not have to be there.** With **Always**, the switch and the restart of the work happen by themselves when
+  all sessions are ready. If one is not ready after 10 minutes, Clauds asks you.
+- **Less repeated work.** Claude does not have to find out everything again. That saves tokens too.
+- **Long sessions remember more.** Claude also gets the log back after it shortens a long conversation. This helps
+  each day, also if you never switch.
+
+Each one works alone too. Without the plugin, Clauds can still switch, but your sessions cannot save their work first.
+So it asks you before it switches while a Code session is open. Without Clauds, the plugin still keeps the log and
+pauses near a limit, but nothing switches the account.
 
 ## Features
 
@@ -563,8 +589,8 @@ swift build -c release     # compile only
   [`Resources/AppIcon.icon`](Resources/AppIcon.icon), so that macOS 26 and later show the icon with its own
   background. This step needs Xcode 26 or later. Without it, the app uses the plain icon.
 - To make the README pictures again:
-  `.build/release/Clauds --render-demo docs/images`. How to make the film is at the top of
-  [`Film.swift`](Sources/Clauds/Film.swift).
+  `.build/release/Clauds --render-demo docs/images`. To make the film again:
+  [`docs/film.sh`](docs/film.sh).
 - The plugin is in [`plugin/worklog-guard`](plugin/worklog-guard). `build.sh` puts it into the app. The rules between the
   app and the plugin are in [docs/SAFE-SWITCH.md](docs/SAFE-SWITCH.md).
 - The command line hooks for tests are in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#command-line-hooks).
