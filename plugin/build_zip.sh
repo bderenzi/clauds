@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# Builds build/worklog-guard-<version>.zip for claude.ai "Upload a plugin". Usage: plugin/build_zip.sh
+# Builds worklog-guard-<version>.zip for claude.ai "Upload a plugin". Usage: plugin/build_zip.sh [folder]
+# Without a folder, the zip goes to the build folder of the repository. build.sh also takes the plugin in
+# the app from this zip, so the rules for its files are only here.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+root=$(cd "$(dirname "$0")/.." && pwd)
+out_dir="${1:-$root/build}"
+mkdir -p "$out_dir"
+out_dir=$(cd "$out_dir" && pwd)
+cd "$root"
 plugin="worklog-guard"
 dir="plugin/$plugin"
-version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$dir/.claude-plugin/plugin.json")
-claude plugin validate "$dir"
-mkdir -p build
-out="$PWD/build/$plugin-$version.zip"
+version=$(plutil -extract version raw -o - "$dir/.claude-plugin/plugin.json")
+# Without the claude program (as in CI) there is no validation.
+if command -v claude >/dev/null 2>&1; then claude plugin validate "$dir"; fi
+out="$out_dir/$plugin-$version.zip"
 rm -f "$out"
 # Ship only what the plugin needs: no dotfiles/dot-dirs (except .claude-plugin), caches or tests.
 (cd "$dir" && find . \( -type d \( -name '__pycache__' -o \( -name '.*' ! -name '.' ! -name '.claude-plugin' \) \) -prune \) \

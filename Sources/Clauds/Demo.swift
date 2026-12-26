@@ -1,9 +1,7 @@
 import AppKit
-import ImageIO
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Makes the pictures for the README: `Clauds --render-demo <dir>`.
+/// Makes the pictures for the README: `Clauds --render-demo <dir>`. The film is in Film.swift.
 /// Uses fake accounts. Reads and writes no Claude data.
 @MainActor
 enum Demo {
@@ -88,13 +86,10 @@ enum Demo {
     private static let canvasWidth: CGFloat = 470
     private static let above: CGFloat = 30
     private static let below: CGFloat = 50
-    private static let captionHeight: CGFloat = 44
 
-    /// One picture: soft background, the panel with round corners and a shadow, a caption, and a pointer.
-    /// `pointer` is in panel points from the top left of the panel.
-    /// `clearBackground`: no backdrop, only the panel and its shadow (for the README screenshots).
-    private static func scene(_ panel: NSBitmapImageRep, caption: String?, pointer: CGPoint?,
-                              dark: Bool, canvas: CGSize, clearBackground: Bool = false) -> NSBitmapImageRep? {
+    /// One picture: the panel with round corners and a shadow, on a clear background.
+    private static func scene(_ panel: NSBitmapImageRep, dark: Bool) -> NSBitmapImageRep? {
+        let canvas = CGSize(width: canvasWidth, height: panel.size.height + above + below)
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(canvas.width * 2), pixelsHigh: Int(canvas.height * 2),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -106,26 +101,8 @@ enum Demo {
         NSGraphicsContext.current = context
         defer { NSGraphicsContext.restoreGraphicsState() }
 
-        let full = NSRect(origin: .zero, size: canvas)
-        let colors = dark
-            ? [NSColor(red: 0.16, green: 0.13, blue: 0.20, alpha: 1), NSColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 1)]
-            : [NSColor(red: 0.99, green: 0.93, blue: 0.86, alpha: 1), NSColor(red: 0.86, green: 0.90, blue: 0.98, alpha: 1)]
-        if !clearBackground { NSGradient(colors: colors)?.draw(in: full, angle: -60) }
-
-        let top = above + (caption == nil ? 0 : captionHeight)
-        if let caption {
-            let style = NSMutableParagraphStyle()
-            style.alignment = .center
-            let text = NSAttributedString(string: caption, attributes: [
-                .font: NSFont.systemFont(ofSize: 16, weight: .semibold),
-                .foregroundColor: dark ? NSColor.white : NSColor(white: 0.12, alpha: 1),
-                .paragraphStyle: style,
-            ])
-            text.draw(in: NSRect(x: 0, y: canvas.height - 46, width: canvas.width, height: 24))
-        }
-
         let size = panel.size
-        let origin = CGPoint(x: (canvas.width - size.width) / 2, y: canvas.height - top - size.height)
+        let origin = CGPoint(x: (canvas.width - size.width) / 2, y: below)
         let frame = NSRect(origin: origin, size: size)
         let shape = NSBezierPath(roundedRect: frame, xRadius: PanelChrome.radius, yRadius: PanelChrome.radius)
 
@@ -152,15 +129,6 @@ enum Demo {
         NSColor(srgbRed: edge.r, green: edge.g, blue: edge.b, alpha: edge.a).setStroke()
         NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5),
                      xRadius: PanelChrome.radius, yRadius: PanelChrome.radius).stroke()
-        if let pointer {
-            let image = NSCursor.arrow.image
-            let spot = NSCursor.arrow.hotSpot
-            let scale: CGFloat = 1.4
-            let w = image.size.width * scale, h = image.size.height * scale
-            image.draw(in: NSRect(x: origin.x + pointer.x - spot.x * scale,
-                                  y: origin.y + size.height - pointer.y - h + spot.y * scale,
-                                  width: w, height: h))
-        }
         return rep
     }
 
@@ -183,8 +151,13 @@ enum Demo {
             return
         }
 
+        // The pictures of the film: `CS_FILM=30 Clauds --render-demo <dir>`.
+        if let fps = ProcessInfo.processInfo.environment["CS_FILM"].flatMap(Double.init), (1...120).contains(fps) {
+            try Film.render(to: dir, fps: fps)
+            return
+        }
+
         let restartWork = try readmeStore(root, active: work)
-        let restartPersonal = try readmeStore(root, active: personal)
         let sideBySide = try readmeStore(root, active: personal, sideBySide: true, running: [personal, work])
 
         // Screenshots.
@@ -192,36 +165,28 @@ enum Demo {
             let suffix = dark ? "dark" : "light"
             for (name, store) in [("panel", restartWork), ("side-by-side", sideBySide)] {
                 guard let image = panel(store, dark: dark) else { continue }
-                let shot = CGSize(width: canvasWidth, height: image.size.height + above + below)
-                try write(scene(image, caption: nil, pointer: nil, dark: dark, canvas: shot, clearBackground: true),
-                          to: dir.appendingPathComponent("\(name)-\(suffix).png"))
+                try write(scene(image, dark: dark), to: dir.appendingPathComponent("\(name)-\(suffix).png"))
             }
         }
 
-        // GIF: a short tour.
-        let steps: [(AccountStore, String, CGPoint?, Double)] = [
-            (restartWork, "All your Claude accounts in the menu bar", nil, 2.2),
-            (restartWork, "See each limit and when it resets", CGPoint(x: 262, y: 147), 2.4),
-            (restartWork, "Click an account to switch", CGPoint(x: 145, y: 362), 1.8),
-            (restartPersonal, "Claude opens again, signed in", CGPoint(x: 170, y: 68), 2.2),
-            (restartPersonal, "Or turn on Side by Side", CGPoint(x: 340, y: 612), 1.8),
-            (sideBySide, "All accounts open at the same time", CGPoint(x: 340, y: 651), 2.8),
-        ]
-        let images = steps.map { panel($0.0, dark: true) }
-        // Every frame has the size of the tallest panel.
-        let tallest = images.compactMap { $0?.size.height }.max() ?? 0
-        let canvas = CGSize(width: canvasWidth, height: tallest + captionHeight + above + below)
-        let url = dir.appendingPathComponent("demo.gif")
-        guard let gif = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, steps.count, nil) else {
-            throw SwitchError.message("Could not make demo.gif")
+        try IconArt.png(width: 256, height: 256) { IconArt.drawAppIcon($0, pixels: 256) }?
+            .write(to: dir.appendingPathComponent("icon.png"))
+        // The menu bar icon in white on a dark plate, so that it shows on a light and on a dark page.
+        let marks: [(String, CGFloat?, Bool)] = [("25", 0.25, false), ("75", 0.75, false), ("reached", 1, true), ("resting", nil, false)]
+        for (name, used, full) in marks {
+            try IconArt.png(width: 192, height: 144) { c in
+                let whole = CGRect(x: 0, y: 0, width: 192, height: 144)
+                c.beginTransparencyLayer(auxiliaryInfo: nil)
+                IconArt.drawMark(c, in: whole.insetBy(dx: 16, dy: 12), used: used, full: full)
+                c.setBlendMode(.sourceIn)
+                c.setFillColor(CGColor(gray: 1, alpha: 1))
+                c.fill(whole)
+                c.endTransparencyLayer()
+                c.setBlendMode(.destinationOver)
+                c.addPath(CGPath(roundedRect: whole, cornerWidth: 34, cornerHeight: 34, transform: nil))
+                c.setFillColor(CGColor(srgbRed: 0.15, green: 0.13, blue: 0.27, alpha: 1))
+                c.fillPath()
+            }?.write(to: dir.appendingPathComponent("menubar-\(name).png"))
         }
-        CGImageDestinationSetProperties(gif, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        for (step, image) in zip(steps, images) {
-            guard let image,
-                  let frame = scene(image, caption: step.1, pointer: step.2, dark: true, canvas: canvas),
-                  let cg = frame.cgImage else { continue }
-            CGImageDestinationAddImage(gif, cg, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: step.3]] as CFDictionary)
-        }
-        guard CGImageDestinationFinalize(gif) else { throw SwitchError.message("Could not save demo.gif") }
     }
 }

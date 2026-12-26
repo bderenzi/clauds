@@ -5,9 +5,12 @@ struct SettingsCard: View {
     let mode: AutoSwitch.Mode
     let modeDisabled: Bool
     let onMode: (AutoSwitch.Mode) -> Void
+    /// The percent of the 5-hour limit at which sessions pause.
+    let stop: Int
+    let onStop: (Int) -> Void
     let sideBySide: Binding<Bool>
     let shared: Binding<Bool>
-    /// The two toggles.
+    /// The two toggles and the limit.
     let disabled: Bool
 
     @Environment(\.panelTheme) private var theme
@@ -21,6 +24,16 @@ struct SettingsCard: View {
                     .disabled(modeDisabled)
                     .opacity(modeDisabled ? 0.45 : 1)
             }
+            divider
+            row("gauge.with.dots.needle.67percent") {
+                Text("Pause at").accessibilityHidden(true)
+                Spacer()
+                StopMenu(stop: stop, onStop: onStop)
+                    .disabled(disabled)
+                    .opacity(disabled ? 0.45 : 1)
+            }
+            // It works in each mode and in Side by Side: the plugin pauses sessions there too.
+            .help("At this part of the 5-hour limit, Code sessions save their work and pause, and Clauds looks for the next account. Weekly limits: \(AutoSwitch.weeklyStop)%.")
             divider
             row("rectangle.split.2x1") {
                 Text("Side by Side").accessibilityHidden(true)
@@ -74,6 +87,46 @@ struct SettingsCard: View {
     }
 }
 
+/// The limit as a menu that shows the value.
+private struct StopMenu: View {
+    let stop: Int
+    let onStop: (Int) -> Void
+
+    @Environment(\.panelTheme) private var theme
+
+    /// The choices, and the present value when a person wrote another one.
+    private var choices: [Int] { Set(AutoSwitch.stopChoices + [stop]).sorted() }
+
+    var body: some View {
+        Menu {
+            Picker("Pause at", selection: Binding(get: { stop }, set: onStop)) {
+                ForEach(choices, id: \.self) { Text("\($0)%").tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 5) {
+                Text("\(stop)%").monospacedDigit()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(theme.dim.color)
+            }
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(theme.text.color)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(theme.track.color, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Pause at")
+        .accessibilityValue("\(stop) percent")
+    }
+}
+
 /// Off, Ask, Always. The selected segment comes from `mode` only, so that a no to a question leaves it.
 private struct ModeControl: View {
     let mode: AutoSwitch.Mode
@@ -94,13 +147,7 @@ private struct ModeControl: View {
 
     private func segment(_ value: AutoSwitch.Mode) -> some View {
         let selected = value == mode
-        let title: String
-        switch value {
-        case .off: title = "Off"
-        case .ask: title = "Ask"
-        case .auto: title = "Always"
-        }
-        let label = Text(title)
+        let label = Text(value.title)
             .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
             .foregroundStyle((selected ? theme.text : theme.dim).color)
             .padding(.horizontal, 11)
@@ -115,7 +162,6 @@ private struct ModeControl: View {
             }
         }
         .buttonStyle(CardButtonStyle())
-        .help(value.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

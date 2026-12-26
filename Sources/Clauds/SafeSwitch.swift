@@ -23,6 +23,8 @@ final class SafeSwitch {
         var activeID: UUID?
         var usage: [UUID: Usage]
         var mode: AutoSwitch.Mode
+        /// The percent of the 5-hour limit at which the current account is at its limit.
+        var stop: Int
         var sideBySide: Bool
         /// All accounts use the same Code session files.
         var shared: Bool
@@ -53,7 +55,7 @@ final class SafeSwitch {
         /// Opens a `claude://` link in the Claude app.
         var open: @MainActor (URL) async -> Void
         var report: @MainActor (Error) -> Void
-        /// Turns on the mode Switch Automatically and saves it. Only the user's yes comes here.
+        /// Turns on the mode Always and saves it. Only the user's yes comes here.
         var turnOnAutomatic: @MainActor () -> Void
         var show: @MainActor (Status?) -> Void
         /// The note in the panel after a switch that Clauds started.
@@ -76,7 +78,7 @@ final class SafeSwitch {
     }
 
     private enum Kind {
-        /// Mode Switch Automatically, mode Ask Me First, and a click on an account.
+        /// Mode Always, mode Ask, and a click on an account.
         case auto, ask, byHand
     }
 
@@ -118,7 +120,7 @@ final class SafeSwitch {
         var account: UUID?
         /// Paused when this was set: they continue also when they are not open at that time.
         var paused: Paused = [:]
-        /// The kind of the switch that did not happen. Nil: the decision was to wait, in the mode Switch Automatically.
+        /// The kind of the switch that did not happen. Nil: the decision was to wait, in the mode Always.
         var stopped: Kind?
     }
 
@@ -226,12 +228,12 @@ final class SafeSwitch {
     // MARK: Watching
 
     private func decide(_ state: State) -> AutoSwitch.Decision {
-        AutoSwitch.decide(accounts: state.accounts, activeID: state.activeID, usage: state.usage, now: world.now(),
-                          withoutData: state.withoutData)
+        AutoSwitch.decide(accounts: state.accounts, activeID: state.activeID, usage: state.usage, stop: state.stop,
+                          now: world.now(), withoutData: state.withoutData)
     }
 
     private func isReached(_ state: State) -> Bool? {
-        AutoSwitch.isReached(activeID: state.activeID, usage: state.usage, now: world.now())
+        AutoSwitch.isReached(activeID: state.activeID, usage: state.usage, stop: state.stop, now: world.now())
     }
 
     private func startIfDue() {
@@ -386,7 +388,7 @@ final class SafeSwitch {
 
     /// "Always Switch": one more question that says what the automatic mode means.
     private func askAutomatic() {
-        ask(afterClick: true, { SwitchText.automatic() }) { [weak self] choice in
+        ask(afterClick: true, { [unowned self] in SwitchText.automatic(stop: world.state().stop) }) { [weak self] choice in
             guard let self else { return }
             guard choice == .confirm else { return self.cancel() }
             self.world.turnOnAutomatic()
@@ -693,6 +695,47 @@ struct SwitchFiles {
         }
     }
 
+    /// The limit that the user chose, from `settings.json`. Nil: no usable value. The plugin reads it by the
+    /// same rules: a whole number from 50 to 99, `v` 1, no link.
+    func readStop() -> Int? {
+        guard let record = settings(), Self.number(record["v"]) == 1,
+              let stop = Self.number(record["five_hour_stop"]), let whole = Int(exactly: stop),
+              AutoSwitch.stopRange.contains(whole) else { return nil }
+        return whole
+    }
+
+    /// Other keys of the file stay. A user who only chats has no `~/.claude` yet.
+    func writeStop(_ stop: Int) -> Bool {
+        mkdir(claudeHome.path, 0o700)
+        var record = settings() ?? [:]
+        record["v"] = 1
+        record["five_hour_stop"] = stop
+        // A number that is too large for JSON can be read, but not written: then only the two keys stay.
+        if !JSONSerialization.isValidJSONObject(record) { record = ["v": 1, "five_hour_stop": stop] }
+        return withFolder(nil, create: true) { write(record, to: "settings.json", in: $0) }
+    }
+
+    private func settings() -> [String: Any]? {
+        var record: [String: Any]?
+        _ = withFolder(nil, create: false) { folder in
+            guard var data = SessionWatch.readFile("settings.json", in: folder) else { return false }
+            // One byte order mark, which an editor can add.
+            if data.starts(with: [0xEF, 0xBB, 0xBF]) { data = data.dropFirst(3) }
+            guard !data.starts(with: [0xEF, 0xBB, 0xBF]) else { return false }
+            // The plugin reads UTF-8 only, and one wrong byte does not stop it.
+            record = (try? JSONSerialization.jsonObject(with: Data(String(decoding: data, as: UTF8.self).utf8)))
+                as? [String: Any]
+            return true
+        }
+        return record
+    }
+
+    /// A JSON number. `true` is no number here.
+    private static func number(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.doubleValue
+    }
+
     private static func milliseconds(_ date: Date) -> Int64 { Int64(date.timeIntervalSince1970 * 1000) }
 
     private func withFolder(_ sub: String?, create: Bool, _ body: (Int32) -> Bool) -> Bool {
@@ -711,7 +754,9 @@ struct SwitchFiles {
     }
 
     private func write(_ record: [String: Any], to name: String, in folder: Int32) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else { return false }
+        // The first check, because the writer stops the program for a value that it cannot write.
+        guard JSONSerialization.isValidJSONObject(record),
+              let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else { return false }
         let temporary = ".\(UUID().uuidString).tmp"
         let descriptor = openat(folder, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard descriptor >= 0 else { return false }
@@ -807,7 +852,7 @@ enum SwitchText {
 
     /// By hand without shared sessions: what the next account does not have.
     private static func unseen(_ target: String, shared: Bool) -> String {
-        shared ? "" : " Without Share Code Sessions, \(target) does not see the Code sessions that you have now."
+        shared ? "" : " Without Share Code sessions, \(target) does not see the Code sessions that you have now."
     }
 
     static func byHandReady(target: String, anyOpen: Bool, neverOpened: Bool, shared: Bool) -> SwitchQuestion {
@@ -842,7 +887,7 @@ enum SwitchText {
                                         .init(title: "Switch Now", choice: .switchNow, isDestructive: true)])
     }
 
-    /// The question of the mode Ask Me First.
+    /// The question of the mode Ask.
     /// `sessions`: all open ones, nil when not known.
     static func ask(current: String, plan: AutoSwitch.Proposal, sessions all: [SessionWatch.Session]?,
                     now: Date) -> SwitchQuestion {
@@ -869,12 +914,12 @@ enum SwitchText {
                                         .init(title: "Not Now", choice: .cancel)])
     }
 
-    /// Before the automatic mode is turned on, from the menu or from "Always Switch".
-    static func automatic() -> SwitchQuestion {
+    /// Before the mode Always is turned on, from the panel or from "Always Switch".
+    static func automatic(stop: Int) -> SwitchQuestion {
         SwitchQuestion(
             title: "Switch automatically?",
-            message: "When the current account reaches \(AutoSwitch.fiveHourStop)% of its 5-hour limit or \(AutoSwitch.weeklyStop)% of a weekly limit, Clauds goes to an account that has room. To pick one, it looks at how much of each weekly limit is left and how soon that limit resets, so that less of it is lost. It does not ask. First, it asks the open Code sessions to save their work and pause, and it waits until they are ready. Then Claude quits and opens again, and the paused sessions continue. This needs the worklog-guard plugin and Share Code Sessions.\n\nAnthropic's terms do not say if automatic switching is allowed. Anthropic could restrict an account. You can turn this off in the menu at any time.\n\nUse \"Ask Me First\" if you want to decide each time.",
-            buttons: [.init(title: "Switch Automatically", choice: .confirm), .init(title: "Cancel", choice: .cancel)])
+            message: "When the current account reaches \(stop)% of its 5-hour limit or \(AutoSwitch.weeklyStop)% of a weekly limit, Clauds goes to an account that has room. To pick one, it looks at how much of each weekly limit is left and how soon that limit resets, so that less of it is lost. It does not ask. First, it asks the open Code sessions to save their work and pause, and it waits until they are ready. Then Claude quits and opens again, and the paused sessions continue. This needs the worklog-guard plugin and Share Code sessions.\n\nAnthropic's terms do not say if automatic switching is allowed. Anthropic could restrict an account. You can turn this off in the panel at any time.\n\nChoose Ask in the panel if you want to decide each time.",
+            buttons: [.init(title: "Always Switch", choice: .confirm), .init(title: "Cancel", choice: .cancel)])
     }
 
     private static let restarts = "Claude quits and opens again, and running Code sessions stop. "
@@ -882,13 +927,13 @@ enum SwitchText {
 
     /// Before a mode of auto-switch is selected while sharing is off.
     static func turnOnSharing(claudeIsOpen: Bool) -> SwitchQuestion {
-        yesOrCancel("Turn on Share Code Sessions?",
+        yesOrCancel("Turn on Share Code sessions?",
                     "Auto-switch needs it, because the next account must see the same Code sessions.\n\n"
                         + (claudeIsOpen ? restarts : "") + sharesSessions,
                     claudeIsOpen ? "Restart Claude" : "Turn On")
     }
 
-    /// The question before the switch "Share Code Sessions" changes. Nil: there is nothing to ask.
+    /// The question before the switch "Share Code sessions" changes. Nil: there is nothing to ask.
     /// Not for turning it on in Side by Side: that has its own warning.
     static func sharing(on: Bool, claudeIsOpen: Bool, sideBySide: Bool, mode: AutoSwitch.Mode) -> SwitchQuestion? {
         // In Side by Side auto-switch keeps its mode: it does not work there anyway.

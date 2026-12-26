@@ -120,7 +120,8 @@ enum RotationCheck {
             case .old:
                 target = oldTarget(accounts: accounts, activeID: accounts[active].id, usage: usage, now: now)
             case .new:
-                switch AutoSwitch.decide(accounts: accounts, activeID: accounts[active].id, usage: usage, now: now) {
+                switch AutoSwitch.decide(accounts: accounts, activeID: accounts[active].id, usage: usage,
+                                         stop: AutoSwitch.fiveHourStop, now: now) {
                 case .stay: break
                 case .switchTo(let proposal): target = proposal.target.id
                 case .wait(let until, _):
@@ -133,7 +134,8 @@ enum RotationCheck {
                 guard let next = accounts.firstIndex(where: { $0.id == target }), next != active else {
                     throw Broken(description: "switch to no other account")
                 }
-                let (fiveMost, weekMost) = rule == .new ? (AutoSwitch.fiveHourEntry, AutoSwitch.weeklyEntry) : (80, 80)
+                let (fiveMost, weekMost) = rule == .new
+                    ? (AutoSwitch.fiveHourEntry(stop: AutoSwitch.fiveHourStop), AutoSwitch.weeklyEntry) : (80, 80)
                 guard Int(meters[next].five.rounded()) <= fiveMost, Int(meters[next].weekUsed.rounded()) <= weekMost else {
                     throw Broken(description: "switch to an account without room (rule \(rule.rawValue))")
                 }

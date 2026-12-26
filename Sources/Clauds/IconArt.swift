@@ -7,7 +7,7 @@ enum IconArt {
     // MARK: Shapes. All spaces have y up.
 
     /// A cloud with a flat base. `half`: about half of its width. `soft`: how round the inner corners are.
-    private static func cloud(center: CGPoint, half s: CGFloat, soft: CGFloat) -> CGPath {
+    static func cloud(center: CGPoint, half s: CGFloat, soft: CGFloat) -> CGPath {
         let x0 = center.x, y0 = center.y
         var path: CGPath = CGPath(rect: CGRect(x: x0 - 0.62 * s, y: y0 - 0.60 * s, width: 1.17 * s, height: 0.62 * s),
                                   transform: nil)
@@ -28,7 +28,7 @@ enum IconArt {
     }
 
     /// `count` points at equal distances around the longest closed part of `path`, clockwise.
-    private static func walk(_ path: CGPath, count: Int) -> [CGPoint] {
+    static func walk(_ path: CGPath, count: Int) -> [CGPoint] {
         var parts: [[CGPoint]] = []
         var part: [CGPoint] = []
         func curve(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) {
@@ -88,7 +88,7 @@ enum IconArt {
         return out
     }
 
-    private static func nearest(_ points: [CGPoint], to target: CGPoint) -> Int {
+    static func nearest(_ points: [CGPoint], to target: CGPoint) -> Int {
         points.indices.min {
             hypot(points[$0].x - target.x, points[$0].y - target.y) < hypot(points[$1].x - target.x, points[$1].y - target.y)
         } ?? 0
@@ -96,7 +96,7 @@ enum IconArt {
 
     /// Our own star: rays that get wider to the outside, joined in the middle. The first ray points up.
     /// `uneven`: how much the lengths of the rays differ. `width`: of a ray, as a part of the radius.
-    private static func star(center: CGPoint, radius: CGFloat, rays: Int, uneven: CGFloat, width: CGFloat) -> CGPath {
+    static func star(center: CGPoint, radius: CGFloat, rays: Int, uneven: CGFloat, width: CGFloat) -> CGPath {
         var path: CGPath = CGPath(ellipseIn: CGRect(x: center.x - radius * 0.20, y: center.y - radius * 0.20,
                                                     width: radius * 0.40, height: radius * 0.40), transform: nil)
         let shorter: [CGFloat] = [0, 1, 0.25, 0.8, 0.1, 0.95, 0.35, 0.7, 0.05, 1, 0.3, 0.85]
@@ -120,21 +120,21 @@ enum IconArt {
         return path
     }
 
-    private static func color(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
+    static func color(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
         CGColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
                 blue: CGFloat(hex & 255) / 255, alpha: alpha)
     }
 
-    private static func gradient(_ colors: [CGColor], at locations: [CGFloat]) -> CGGradient? {
+    static func gradient(_ colors: [CGColor], at locations: [CGFloat]) -> CGGradient? {
         CGGradient(colorsSpace: nil, colors: colors as CFArray, locations: locations)
     }
 
     // MARK: Menu bar mark. The grid is 24 x 18 units.
 
-    private static let markCloud = cloud(center: CGPoint(x: 12, y: 8.5), half: 8.35, soft: 0.20)
-    private static let markPoints = walk(markCloud, count: 720)
+    static let markCloud = cloud(center: CGPoint(x: 12, y: 8.5), half: 8.35, soft: 0.20)
+    static let markPoints = walk(markCloud, count: 720)
     /// Bottom left. Clockwise from here goes up and around.
-    private static let markStart = nearest(markPoints, to: CGPoint(x: 6.9, y: 3.5))
+    static let markStart = nearest(markPoints, to: CGPoint(x: 6.9, y: 3.5))
 
     /// The menu bar mark, black on clear. `used`: how far around the cloud the star is, 0 to 1. Nil: not
     /// known. Then the whole line is solid, which no known value shows, and the star is where the orb of the
@@ -196,24 +196,24 @@ enum IconArt {
 
     // MARK: App icon. All numbers are in a 1024 canvas.
 
-    private static let ring = walk(cloud(center: CGPoint(x: 486, y: 470), half: 372, soft: 0.27), count: 2880)
+    static let ring = walk(cloud(center: CGPoint(x: 486, y: 470), half: 372, soft: 0.27), count: 2880)
     /// The head of the ring: the orb is here.
-    private static let head = nearest(ring, to: CGPoint(x: 784, y: 561))
-    private static var orbCenter: CGPoint { ring[head] }
-    private static let orbRadius: CGFloat = 148
-    private static let ringWidth: CGFloat = 126
+    static let head = nearest(ring, to: CGPoint(x: 784, y: 561))
+    static var orbCenter: CGPoint { ring[head] }
+    static let orbRadius: CGFloat = 148
+    static let ringWidth: CGFloat = 126
     /// The ring from its tail to its head.
-    private static let dawn = [0x4A35D6, 0x7A45FF, 0xC04BFF, 0xFF4F9A, 0xFF7A4A, 0xFFD36B]
+    static let dawn = [0x4A35D6, 0x7A45FF, 0xC04BFF, 0xFF4F9A, 0xFF7A4A, 0xFFD36B]
     /// The part of the way around that the ring leaves open, at the orb.
-    private static let ringGap: CGFloat = 0.055
-    private static var ringSteps: Int { Int(CGFloat(ring.count) * (1 - ringGap)) }
+    static let ringGap: CGFloat = 0.055
+    static var ringSteps: Int { Int(CGFloat(ring.count) * (1 - ringGap)) }
 
     /// The layers of the layered icon (AppIcon.icon), front to back.
     static let layers: [(name: String, draw: (CGContext) -> Void)] = [
         ("star", drawStar), ("orb", drawOrb), ("comet", drawRing), ("glow", drawGlow),
     ]
 
-    private static func ramp(_ t: CGFloat) -> CGColor {
+    static func ramp(_ t: CGFloat) -> CGColor {
         let x = max(0, min(1, t)) * CGFloat(dawn.count - 1)
         let i = min(Int(x), dawn.count - 2)
         let f = x - CGFloat(i)
@@ -226,7 +226,7 @@ enum IconArt {
 
     /// Step `k` of the ring: the point on the middle line, the directions to the side and forward, and
     /// half of the width there.
-    private static func ringStep(_ k: Int) -> (at: CGPoint, side: CGPoint, ahead: CGPoint, half: CGFloat) {
+    static func ringStep(_ k: Int) -> (at: CGPoint, side: CGPoint, ahead: CGPoint, half: CGFloat) {
         let n = ring.count, m = ringSteps
         let i = ((head - m + k) % n + n) % n
         let u = ring[(i + n - 3) % n], v = ring[(i + 3) % n]
@@ -238,7 +238,7 @@ enum IconArt {
         return (ring[i], CGPoint(x: -dy / length, y: dx / length), CGPoint(x: dx / length, y: dy / length), half)
     }
 
-    private static func drawRing(_ c: CGContext) {
+    static func drawRing(_ c: CGContext) {
         let tail = ringStep(0)
         c.setFillColor(ramp(0))
         c.fillEllipse(in: CGRect(x: tail.at.x - tail.half, y: tail.at.y - tail.half, width: 2 * tail.half, height: 2 * tail.half))
@@ -259,7 +259,7 @@ enum IconArt {
 
     /// The edge of the ring as one path. Only the old-style icon needs it: for the layered icon macOS
     /// draws its own light edge.
-    private static func ringOutline() -> CGPath {
+    static func ringOutline() -> CGPath {
         let steps = (0...ringSteps).map(ringStep)
         let path = CGMutablePath()
         path.addLines(between: steps.map { CGPoint(x: $0.at.x + $0.side.x * $0.half, y: $0.at.y + $0.side.y * $0.half) })
@@ -278,12 +278,12 @@ enum IconArt {
         return path
     }
 
-    private static func orbPath() -> CGPath {
+    static func orbPath() -> CGPath {
         CGPath(ellipseIn: CGRect(x: orbCenter.x - orbRadius, y: orbCenter.y - orbRadius,
                                  width: 2 * orbRadius, height: 2 * orbRadius), transform: nil)
     }
 
-    private static func drawOrb(_ c: CGContext) {
+    static func drawOrb(_ c: CGContext) {
         c.saveGState()
         defer { c.restoreGState() }
         c.addPath(orbPath())
@@ -293,13 +293,13 @@ enum IconArt {
                              endCenter: orbCenter, endRadius: orbRadius * 1.05, options: [.drawsAfterEndLocation])
     }
 
-    private static func drawStar(_ c: CGContext) {
+    static func drawStar(_ c: CGContext) {
         c.addPath(star(center: orbCenter, radius: orbRadius * 0.72, rays: 10, uneven: 0.18, width: 0.10))
         c.setFillColor(color(0xD9572F))
         c.fillPath()
     }
 
-    private static func drawGlow(_ c: CGContext) {
+    static func drawGlow(_ c: CGContext) {
         guard let light = gradient([color(0xFFC46B, 0.80), color(0xFF6A5C, 0.34), color(0xFF4F9A, 0)], at: [0, 0.42, 1])
         else { return }
         c.drawRadialGradient(light, startCenter: orbCenter, startRadius: 0, endCenter: orbCenter, endRadius: 420, options: [])
@@ -307,7 +307,7 @@ enum IconArt {
 
     /// The icon for macOS before 26, in a square of `pixels`: a rounded plate on Apple's old grid with
     /// the same parts as the layered icon.
-    private static func drawAppIcon(_ c: CGContext, pixels: Int) {
+    static func drawAppIcon(_ c: CGContext, pixels: Int) {
         let side = CGFloat(pixels)
         let plate = CGRect(x: 0, y: 0, width: side, height: side).insetBy(dx: side * 0.098, dy: side * 0.098)
         let shape = CGPath(roundedRect: plate, cornerWidth: plate.width * 0.225, cornerHeight: plate.width * 0.225, transform: nil)

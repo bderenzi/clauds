@@ -24,6 +24,7 @@ final class QuestionWindow: NSObject {
     let alert = NSAlert()
     /// The question on the screen, so that the panel can bring it to the front.
     private(set) static weak var onScreen: QuestionWindow?
+    static var isOpen: Bool { onScreen != nil }
     private var question: SwitchQuestion
     private let answer: (SwitchQuestion.Choice) -> Void
 

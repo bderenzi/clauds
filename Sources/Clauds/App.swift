@@ -27,7 +27,7 @@ struct ClaudsApp {
             MainActor.assumeIsolated { Self.renderPanel(to: URL(fileURLWithPath: args[2])) }
             exit(0)
         }
-        // Docs: Clauds --render-demo <dir>. Screenshots and a GIF with fake accounts.
+        // Docs: Clauds --render-demo <dir>. Pictures with fake accounts.
         if args.count == 3, args[1] == "--render-demo" {
             do { try MainActor.assumeIsolated { try Demo.renderAll(to: URL(fileURLWithPath: args[2])) }; exit(0) }
             catch { print("error: \(error)"); exit(1) }
@@ -303,9 +303,10 @@ struct MenuContent: View {
         }
         let suggestion = PanelFacts.shown(
             AutoSwitch.suggestion(
-                accounts: store.accounts, activeID: store.activeID, usage: store.usage, now: now,
+                accounts: store.accounts, activeID: store.activeID, usage: store.usage, stop: store.stop, now: now,
                 withoutData: store.accountsWithoutData, sideBySide: store.sideBySide),
-            others: store.accounts.filter { $0.id != store.activeID }.map { store.usage[$0.id] }, now: now)
+            others: store.accounts.filter { $0.id != store.activeID }.map { store.usage[$0.id] }, stop: store.stop,
+            now: now)
         let next = named(by: suggestion, infos)
         ForEach(infos.filter { isPrimary($0.account) }) { info in
             HeroCard(info: info, status: store.sideBySide ? "Open now" : "In use now", compact: store.sideBySide,
@@ -329,6 +330,8 @@ struct MenuContent: View {
             mode: store.autoSwitch,
             modeDisabled: store.sideBySide || store.accounts.count < 2 || store.isMoving,
             onMode: { setAutoSwitch($0) },
+            stop: store.stop,
+            onStop: { store.setStop($0) },
             sideBySide: Binding(get: { store.sideBySide }, set: { setSideBySide($0) }),
             shared: Binding(get: { store.sessionsAreShared }, set: { setShareSessions($0) }),
             disabled: store.isMoving)
@@ -365,6 +368,7 @@ struct MenuContent: View {
                         if let error = LoginItem.set(on) { Prompt.error(error) }
                         startsAtLogin = LoginItem.isOn
                     }))
+                Button("Work Log Plugin…") { store.plugin.openByHand() }
                 if updates.isAvailable {
                     Button("Check for Updates…") { updates.checkNow() }
                     Toggle("Check for Updates Automatically", isOn: $updates.checksAutomatically)
@@ -397,8 +401,8 @@ struct MenuContent: View {
         .padding(.bottom, 2)
     }
 
-    private func info(_ account: Account, color: Int) -> AccountInfo {
-        AccountInfo(account: account, color: color, usage: store.usage[account.id],
+    func info(_ account: Account, color: Int) -> AccountInfo {
+        AccountInfo(account: account, color: color, usage: store.usage[account.id], stop: store.stop,
                     needsSignIn: store.liveState[account.id] == .needsSignIn,
                     isLoading: store.loadingIDs.contains(account.id),
                     failure: store.liveState[account.id]?.failureText)
@@ -438,7 +442,10 @@ struct MenuContent: View {
     private func addAccount() {
         guard let name = Prompt.text(
             title: "Add account",
-            message: "A sign-in window opens next. Sign in to this account there. The window closes by itself when the login is good. Then Claude opens for this account: sign in there one time too.",
+            message: "A sign-in window opens next. Sign in to this account there. The window closes by itself when the login is good. "
+                + (store.sideBySide
+                    ? "Then Claude opens for this account: sign in there one time too."
+                    : "Then click the account in the list. Claude opens again for it: sign in there one time too."),
             defaultValue: "")
         else { return }
         let account = store.addAccount(name: name)
@@ -497,7 +504,7 @@ struct MenuContent: View {
         if store.isClaudeRunning {
             let message = on
                 ? (store.shareInSideBySide
-                    ? "All Claude copies quit, and the main one opens again. Running Code sessions stop. Code sessions stay shared, because you turned on \"Share Code Sessions\" in Side by Side before. That is risky: turn it off if you do not want it."
+                    ? "All Claude copies quit, and the main one opens again. Running Code sessions stop. Code sessions stay shared, because you turned on \"Share Code sessions\" in Side by Side before. That is risky: turn it off if you do not want it."
                     : "All Claude copies quit, and the main one opens again. Running Code sessions stop. For safety, each account then gets its own separate copy of the Code sessions.")
                 : "All Claude copies quit, and the main one opens again. Running Code sessions stop. Code session sharing turns on again. For each session, the newer version is kept."
             guard Prompt.confirm(
@@ -769,6 +776,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel = PanelController()
             panel?.start()
             LoginItem.askOnce()
+            // After that question. Only the installed copy offers the plugin by itself.
+            if LoginItem.isInstalledCopy { panel?.store.plugin.offer() }
             Updates.shared.start()
         }
     }

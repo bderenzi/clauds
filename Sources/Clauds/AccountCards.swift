@@ -6,6 +6,8 @@ struct AccountInfo: Identifiable {
     /// The index of its badge color.
     var color: Int
     var usage: Usage?
+    /// The user's limit for the 5-hour window.
+    var stop: Int
     var needsSignIn = false
     /// A live usage read is in progress for this account.
     var isLoading = false
@@ -113,7 +115,7 @@ struct HeroCard<MenuItems: View>: View {
 
     /// The fullest limit, when it is high.
     private var level: PanelFacts.Level {
-        info.limits.map { PanelFacts.level($0.currentPercent(at: now)) }.max() ?? .normal
+        info.limits.map { PanelFacts.level(of: $0, stop: info.stop, now: now) }.max() ?? .normal
     }
 
     var body: some View {
@@ -209,7 +211,7 @@ struct HeroCard<MenuItems: View>: View {
     private func ring(_ limit: Usage.Limit) -> some View {
         let percent = limit.currentPercent(at: now)
         return VStack(spacing: compact ? 4 : 9) {
-            Ring(percent: percent, color: theme.bar(PanelFacts.level(percent), tint: info.tint),
+            Ring(percent: percent, color: theme.bar(PanelFacts.level(of: limit, stop: info.stop, now: now), tint: info.tint),
                  size: compact ? 72 : 104, lineWidth: compact ? 7 : 10)
             if let reset = PanelFacts.resetText(limit, now: now) {
                 Text(reset)
@@ -222,7 +224,7 @@ struct HeroCard<MenuItems: View>: View {
 
     private func meter(_ limit: Usage.Limit) -> some View {
         let percent = limit.currentPercent(at: now)
-        let level = PanelFacts.level(percent)
+        let level = PanelFacts.level(of: limit, stop: info.stop, now: now)
         let reset = PanelFacts.resetText(limit, now: now).map {
             Text($0).font(.system(size: 10.5)).foregroundStyle(theme.dim.color)
         }
@@ -295,7 +297,8 @@ private struct NextCapsule: View {
             case .firstBack(_, let date):
                 Text(PanelFacts.backText(date, now: now))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(theme.levelText(PanelFacts.state(of: info.usage, now: now)?.level ?? .high).color)
+                    .foregroundStyle(theme.levelText(
+                        PanelFacts.state(of: info.usage, stop: info.stop, now: now)?.level ?? .high).color)
                     .padding(.trailing, 7)
                     .fixedSize()
             }
@@ -397,7 +400,7 @@ private struct AccountRow<MenuItems: View>: View {
     private var menuShows: Bool { hovering || menuFocused || showsMenu || info.hasProblem }
 
     var body: some View {
-        let state = PanelFacts.state(of: info.usage, now: now)
+        let state = PanelFacts.state(of: info.usage, stop: info.stop, now: now)
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
@@ -461,7 +464,7 @@ private struct AccountRow<MenuItems: View>: View {
     private func cell(_ column: PanelFacts.Column) -> some View {
         let limit = info.limits.first { $0.label == column.label }
         let percent = limit?.currentPercent(at: now)
-        let level = PanelFacts.level(percent ?? 0)
+        let level = limit.map { PanelFacts.level(of: $0, stop: info.stop, now: now) } ?? .normal
         return VStack(spacing: 5) {
             Text(percent.map { "\($0)%" } ?? "–")
                 .font(.system(size: 12.5, weight: level == .normal ? .medium : .bold, design: .rounded))

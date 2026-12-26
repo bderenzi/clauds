@@ -86,6 +86,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# The worklog-guard plugin, before the signature: the zip for claude.ai, and a marketplace folder that
+# Clauds gives to the claude program. Both have the files of the zip.
+RESOURCES="$APP/Contents/Resources"
+plugin/build_zip.sh "$RESOURCES"
+mkdir -p "$RESOURCES/plugin/.claude-plugin" "$RESOURCES/plugin/plugin/worklog-guard"
+cp .claude-plugin/marketplace.json "$RESOURCES/plugin/.claude-plugin/"
+unzip -q "$RESOURCES"/worklog-guard-*.zip -d "$RESOURCES/plugin/plugin/worklog-guard"
+
 # Ad-hoc signatures, from the inside to the outside. Sparkle must not be signed with --deep.
 FW="$APP/Contents/Frameworks/Sparkle.framework"
 for part in Versions/B/XPCServices/Installer.xpc Versions/B/XPCServices/Downloader.xpc \

@@ -107,6 +107,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel = nil
         old?.delegate = nil
         old?.orderOut(nil)
+        // An offer of the plugin that was kept back comes now.
+        store.plugin.panelClosed()
     }
 
     /// The usable part of the screen that has the menu bar icon.

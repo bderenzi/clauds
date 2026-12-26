@@ -11,6 +11,9 @@ enum SafeSwitchCheck {
         var failures: [String] = []
         func expect(_ name: String, _ ok: Bool) { if !ok { failures.append(name) } }
         checkSavedState(expect)
+        checkStopFile(expect)
+        await checkStopSetting(expect)
+        await checkStopSwitch(expect)
         checkDecision(expect)
         checkIds(expect)
         checkReader(expect)
@@ -54,6 +57,7 @@ enum SafeSwitchCheck {
         await checkFailedLayout(expect)
         await checkTidy(expect)
         await checkAppWiring(expect)
+        await PluginOfferCheck.run(expect)
         Bench.discardAll()
         return failures
     }
@@ -87,6 +91,276 @@ enum SafeSwitchCheck {
         bench.remove(file)
         try? FileManager.default.createSymbolicLink(at: file, withDestinationURL: bench.root.appendingPathComponent("gone"))
         expect("a link that leads nowhere turns nothing on", read().autoSwitch == .off)
+    }
+
+    // MARK: The limit that the user chose
+
+    /// accounts.json and settings.json: what is read, and what a write keeps.
+    private static func checkStopFile(_ expect: Expect) {
+        let fm = FileManager.default
+        let bench = Bench()
+        let saved = bench.root.appendingPathComponent("accounts.json")
+        let id = UUID().uuidString
+        /// What Clauds 1.0.1 writes, with `extra` added.
+        func state(_ extra: String) -> SavedState {
+            bench.text(saved, "{\"accounts\":[{\"id\":\"\(id)\",\"name\":\"A\"}],\"activeID\":\"\(id)\",\"autoSwitch\":\"auto\"\(extra)}")
+            return AccountStore.readState(saved)
+        }
+        expect("a file of 1.0.1 has no limit", state("").fiveHourStop?.value == nil && state("").accounts.count == 1)
+        for value in [50, 80, 99] {
+            expect("the saved limit \(value)", state(",\"fiveHourStop\":\(value)").fiveHourStop?.value == value)
+        }
+        for bad in ["49", "100", "0", "-80", "80.5", "\"80\"", "true", "null", "[80]", "1e99"] {
+            let read = state(",\"fiveHourStop\":\(bad)")
+            expect("the saved limit \(bad) counts as not set, and the rest stays",
+                   read.fiveHourStop?.value == nil && read.accounts.count == 1 && read.autoSwitch == .auto)
+        }
+
+        let files = SwitchFiles(claudeHome: bench.home)
+        let folder = bench.home.appendingPathComponent("worklog-guard", isDirectory: true)
+        let settings = folder.appendingPathComponent("settings.json")
+        expect("no file: no limit", files.readStop() == nil)
+        let good = [("{\"v\": 1, \"five_hour_stop\": 50}", 50), ("{\"v\":1,\"five_hour_stop\":99}", 99),
+                    ("{\"v\":1.0,\"five_hour_stop\":90.0}", 90), ("\u{FEFF}{\"v\":1,\"five_hour_stop\":70}", 70)]
+        for (text, value) in good {
+            bench.text(settings, text)
+            expect("the file \(text) gives \(value)", files.readStop() == value)
+        }
+        for text in ["{\"v\":1,\"five_hour_stop\":49}", "{\"v\":1,\"five_hour_stop\":100}",
+                     "{\"v\":1,\"five_hour_stop\":90.5}", "{\"v\":1,\"five_hour_stop\":\"90\"}",
+                     "{\"v\":1,\"five_hour_stop\":true}", "{\"v\":2,\"five_hour_stop\":90}",
+                     "{\"v\":\"1\",\"five_hour_stop\":90}", "{\"v\":true,\"five_hour_stop\":90}",
+                     "{\"five_hour_stop\":90}", "{\"v\":1,\"five_hour_stop\":90", "[1]", "",
+                     "\u{FEFF}\u{FEFF}{\"v\":1,\"five_hour_stop\":90}"] {
+            bench.text(settings, text)
+            expect("the file \(text) gives no limit", files.readStop() == nil)
+        }
+        let valid = "{\"v\":1,\"five_hour_stop\":90}"
+        // The plugin reads UTF-8 only, and one wrong byte in it counts as a sign that is not known.
+        try? valid.data(using: .utf16)?.write(to: settings)
+        expect("a UTF-16 file gives no limit", files.readStop() == nil)
+        try? (Data("{\"a\":\"".utf8) + [0xE9] + Data("\",\"v\":1,\"five_hour_stop\":90}".utf8)).write(to: settings)
+        expect("one wrong byte does not hide the limit", files.readStop() == 90)
+        bench.text(settings, valid)
+        bench.relink("worklog-guard/settings.json")
+        expect("a linked file is not read", files.readStop() == nil)
+        bench.remove(settings)
+        bench.text(settings, valid)
+        bench.relink("worklog-guard")
+        expect("a linked folder is not followed", files.readStop() == nil && !files.writeStop(80))
+        bench.remove(folder)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        mkfifo(settings.path, 0o600)
+        expect("a pipe does not stop the app", files.readStop() == nil)
+        bench.remove(settings)
+
+        func record() -> [String: Any] {
+            (try? Data(contentsOf: settings)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        }
+        expect("a limit is written", files.writeStop(80) && files.readStop() == 80 && record().count == 2
+               && record()["v"] as? Int == 1 && record()["five_hour_stop"] as? Int == 80)
+        expect("only the user can read it",
+               (try? fm.attributesOfItem(atPath: settings.path))?[.posixPermissions] as? Int == 0o600)
+        bench.text(settings, "{\"v\":1,\"five_hour_stop\":70,\"x\":-1e999}")
+        expect("a number that cannot be written does not stop the app", files.writeStop(80) && files.readStop() == 80)
+        bench.text(settings, "{\"v\":1,\"five_hour_stop\":80,\"mine\":{\"a\":[1,\"b\"]},\"other\":false}")
+        expect("other keys stay", files.writeStop(75) && record()["five_hour_stop"] as? Int == 75
+               && (record()["mine"] as? [String: Any])?["a"] as? [AnyHashable] == [1, "b"]
+               && record()["other"] as? Bool == false)
+        let away = bench.root.appendingPathComponent("mine.json")
+        bench.text(away, valid)
+        bench.remove(settings)
+        try? fm.createSymbolicLink(at: settings, withDestinationURL: away)
+        expect("a link at the name is replaced, not written through", files.writeStop(85) && files.readStop() == 85
+               && (try? String(contentsOf: away, encoding: .utf8)) == valid)
+        bench.remove(settings)
+        try? fm.createDirectory(at: settings, withIntermediateDirectories: true)
+        expect("a folder at the name: not written", !files.writeStop(85) && files.readStop() == nil)
+    }
+
+    /// The store: the menu, the start of the app, and a write that fails.
+    private static func checkStopSetting(_ expect: Expect) async {
+        struct Old: Codable {
+            var accounts: [Account]
+            var activeID: UUID?
+            var sideBySide: Bool?
+            var shareSessions: Bool?
+            var autoSwitch: AutoSwitch.Mode?
+            var shareInSideBySide: Bool?
+        }
+        func app() -> (FakeApp, SwitchFiles, URL) {
+            let bench = Bench()
+            let app = FakeApp(bench)
+            let home = bench.root.appendingPathComponent("app/.claude", isDirectory: true)
+            try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            return (app, SwitchFiles(claudeHome: home), home.appendingPathComponent("worklog-guard/settings.json"))
+        }
+        func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
+        func block(_ file: URL) {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        }
+        let failure = "Clauds could not save the limit for the plugin. Nothing was changed."
+        func set(_ app: FakeApp, _ value: Int) async -> [String] {
+            var errors: [String] = []
+            app.store.setStop(value) { errors.append($0.localizedDescription) }
+            // An error is shown from the run loop.
+            try? await Task.sleep(for: .milliseconds(50))
+            return errors
+        }
+
+        let (unset, unsetFiles, unsetFile) = app()
+        unset.store.startSafeSwitch()
+        expect("nothing set: the start writes nothing", unset.store.stop == 95 && unset.store.savedStop == nil
+               && !exists(unsetFile) && unset.writes.isEmpty)
+        let errors = await set(unset, 80)
+        expect("a choice goes to the plugin and is saved", errors.isEmpty && unset.store.stop == 80
+               && unsetFiles.readStop() == 80 && unset.writes.last?.fiveHourStop?.value == 80)
+        var written = Data()
+        unset.store.writeState = { written = $0 }
+        _ = await set(unset, 75)
+        let old = try? JSONDecoder().decode(Old.self, from: written)
+        expect("Clauds 1.0.1 reads the file with the limit", old?.accounts.count == 3 && old?.autoSwitch == .off
+               && String(decoding: written, as: UTF8.self).contains("\"fiveHourStop\" : 75"))
+        let same = await set(unset, 75)
+        try? FileManager.default.removeItem(at: unsetFile)
+        _ = await set(unset, 75)
+        expect("the shown number, chosen again, brings back a file that is gone", unsetFiles.readStop() == 75)
+        try? Data("{\"v\":1,\"five_hour_stop\":70,\"x\":1e999}".utf8).write(to: unsetFile)
+        _ = await set(unset, 75)
+        expect("and it replaces a file that only the plugin can read", unsetFiles.readStop() == 75)
+        let outside = await set(unset, 100)
+        expect("the same value and a value outside 50 to 99 change nothing",
+               same.isEmpty && outside.isEmpty && unset.store.stop == 75 && unsetFiles.readStop() == 75)
+
+        block(unsetFile)
+        var writes = 0
+        unset.store.writeState = { _ in writes += 1 }
+        let failed = await set(unset, 90)
+        expect("a write that fails keeps the old value and says so", failed == [failure] && unset.store.stop == 75
+               && unset.store.savedStop == 75 && writes == 0)
+
+        let (byHand, byHandFiles, _) = app()
+        _ = byHandFiles.writeStop(70)
+        byHand.store.startSafeSwitch()
+        expect("without a saved limit, the one of the file is taken over", byHand.store.stop == 70
+               && byHand.store.savedStop == 70 && byHand.writes.count == 1
+               && byHand.writes.last?.fiveHourStop?.value == 70)
+
+        // Clauds accepts these files, and the plugin does not or reads another number. So they are written again.
+        for (name, text) in [("a comma too many", "{\"v\":1,\"five_hour_stop\":70,}"),
+                             ("the same key twice", "{\"v\":1,\"five_hour_stop\":70,\"five_hour_stop\":60}")] {
+            let (odd, _, file) = app()
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: file)
+            odd.store.startSafeSwitch()
+            let now = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            expect("a file with \(name) gets the number that Clauds uses", odd.store.savedStop == odd.store.stop
+                   && (now == "{\"five_hour_stop\":\(odd.store.stop),\"v\":1}" || now == text && odd.store.stop == 95))
+            let (again, _, sameFile) = app()
+            again.store.applyDemo(accounts: [], activeID: nil, sideBySide: false, running: [], usage: [:], stop: 70)
+            try? FileManager.default.createDirectory(at: sameFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: sameFile)
+            again.store.startSafeSwitch()
+            expect("also with a saved limit: \(name)", again.store.stop == 70
+                   && (try? String(contentsOf: sameFile, encoding: .utf8)) == "{\"five_hour_stop\":70,\"v\":1}")
+        }
+
+        let (chat, chatFiles, chatFile) = app()
+        try? FileManager.default.removeItem(at: chatFile.deletingLastPathComponent().deletingLastPathComponent())
+        chat.store.startSafeSwitch()
+        let quiet = !exists(chatFile.deletingLastPathComponent().deletingLastPathComponent())
+        let chatErrors = await set(chat, 80)
+        expect("a Mac without ~/.claude: the start makes nothing, and a choice works", quiet && chatErrors.isEmpty
+               && chat.store.stop == 80 && chatFiles.readStop() == 80)
+
+        let (bad, _, badFile) = app()
+        try? FileManager.default.createDirectory(at: badFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data("{\"v\":1,\"five_hour_stop\":20}".utf8).write(to: badFile)
+        bad.store.startSafeSwitch()
+        expect("a value of the file that does not count is left alone", bad.store.stop == 95 && bad.writes.isEmpty
+               && (try? String(contentsOf: badFile, encoding: .utf8)) == "{\"v\":1,\"five_hour_stop\":20}")
+
+        for inFile in [nil, 70] {
+            let (differs, files, _) = app()
+            differs.store.applyDemo(accounts: [], activeID: nil, sideBySide: false, running: [], usage: [:], stop: 85)
+            if let inFile { _ = files.writeStop(inFile) }
+            differs.store.startSafeSwitch()
+            expect("the file gets the saved limit at the start (it held \(inFile ?? 0))",
+                   files.readStop() == 85 && differs.store.stop == 85 && differs.writes.isEmpty)
+        }
+
+        let (stuck, stuckFiles, stuckFile) = app()
+        stuck.store.applyDemo(accounts: [], activeID: nil, sideBySide: false, running: [], usage: [:], stop: 80)
+        block(stuckFile)
+        stuck.store.startSafeSwitch()
+        expect("a start that cannot write: Clauds works with the number of the plugin, and keeps the saved one",
+               stuck.store.stop == 95 && stuck.store.savedStop == 80 && stuck.writes.isEmpty)
+        let still = await set(stuck, 95)
+        expect("the shown number can be chosen, and says when it cannot be saved", still == [failure]
+               && stuck.store.savedStop == 80)
+        try? FileManager.default.removeItem(at: stuckFile)
+        let later = await set(stuck, 80)
+        expect("a later choice that works ends that", later.isEmpty && stuck.store.stop == 80
+               && stuckFiles.readStop() == 80)
+
+        // The menu's question names the number.
+        let (ask, _, _) = app()
+        _ = await set(ask, 70)
+        var asked: [SwitchQuestion] = []
+        ask.store.selectAutoSwitch(.auto, confirm: { asked.append($0); return false })
+        expect("the question before Always names the chosen limit", asked == [SwitchText.automatic(stop: 70)]
+               && asked.first?.message.hasPrefix("When the current account reaches 70% of its 5-hour limit or 98%") == true)
+    }
+
+    /// The safe switch with a chosen limit, and a change while it waits.
+    private static func checkStopSwitch(_ expect: Expect) async {
+        let below = Bench()
+        below.state.stop = 70
+        below.numbers(69, 0, 0)
+        below.safe.usageRead()
+        expect("stop 70: 69% starts nothing", !below.safe.isBusy)
+        let target = Bench()
+        target.state.stop = 70
+        target.numbers(72, 56, 55)
+        target.safe.usageRead()
+        expect("stop 70: 72% starts, to the account with 15 points of room", target.status?.title == "Switching to C")
+
+        let asks = Bench()
+        asks.state.mode = .ask
+        asks.state.stop = 70
+        asks.numbers(72, 0, 50)
+        asks.safe.usageRead()
+        asks.answer(.always)
+        expect("Always Switch names the chosen limit", asks.question == SwitchText.automatic(stop: 70))
+
+        for how in ["at a usage read", "at the last check"] {
+            let bench = Bench()
+            if how == "at a usage read" { bench.session(1, state: "working", status: "busy") }
+            bench.numbers()
+            bench.safe.usageRead()
+            bench.state.stop = 98
+            if how == "at a usage read" { bench.safe.usageRead() } else { bench.look() }
+            await bench.settle()
+            expect("a higher limit during the wait ends it \(how)", !bench.safe.isBusy && bench.request() == nil
+                   && bench.events.isEmpty && bench.status == nil)
+        }
+
+        // The app's own way: the menu changes the limit, and the wait ends at once.
+        let bench = Bench()
+        let app = FakeApp(bench)
+        bench.now = Date()   // the store reads the real clock
+        app.store.applyDemo(accounts: [bench.a, bench.b], activeID: bench.a.id, sideBySide: false, running: [],
+                            usage: [bench.a.id: bench.usage(96), bench.b.id: bench.usage(0)])
+        try? FileManager.default.createDirectory(at: app.store.profileDir(for: bench.b.id), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: bench.root.appendingPathComponent("app/.claude"),
+                                                 withIntermediateDirectories: true)
+        app.store.setAutoSwitch(.auto)
+        app.store.startSafeSwitch()
+        app.store.checkAutoSwitch()
+        expect("the app waits at 96%", app.store.switchStatus?.stage == .waiting)
+        app.store.setStop(98)
+        expect("a higher limit in the menu ends the wait at once", app.store.switchStatus == nil && app.quits == 0)
     }
 
     // MARK: One value for each session
@@ -153,6 +427,8 @@ enum SafeSwitchCheck {
         expect("also with a shell in between", tree([11: 12, 12: 10], files: [file()]) == 1)
         expect("also for a session in a terminal", tree([11: 12, 12: 10], files: [file(entrypoint: "cli")]) == 0)
         expect("the app as the parent: an unknown session", tree([11: 12, 12: 1, 10: 12], files: [file()]) == 2)
+        expect("a program that Clauds itself started, for the plugin, is no session",
+               tree([11: getpid()], files: [file()]) == 1 && tree([11: 12, 12: getpid()], files: [file()]) == 1)
         expect("a parent without a session file does not count", tree([11: 10], files: []) == 2)
         expect("a parent that is not known: an unknown session", tree([:], files: [file()]) == 2)
         expect("a circle in the tree ends", tree([11: 12, 12: 11], files: [file()]) == 2)
@@ -366,7 +642,7 @@ enum SafeSwitchCheck {
                !files.writeTicket(session: Bench.id(1), cause: "reset", now: bench.now) && names(away) == ["request.json"])
     }
 
-    // MARK: Switch Automatically
+    // MARK: Always
 
     private static func checkAutomatic(_ expect: Expect) async {
         let bench = Bench()
@@ -754,7 +1030,7 @@ enum SafeSwitchCheck {
     private static func checkChanges(_ expect: Expect) async {
         let changes: [(String, (Bench) -> Void)] = [
             ("mode Off", { $0.state.mode = .off }),
-            ("mode Ask Me First", { $0.state.mode = .ask }),
+            ("mode Ask", { $0.state.mode = .ask }),
             ("Side by Side", { $0.state.sideBySide = true }),
             ("sharing off", { $0.state.shared = false }),
             ("Claude quit by the user", { $0.state.claudeIsOpen = false }),
@@ -868,7 +1144,7 @@ enum SafeSwitchCheck {
         expect("numbers that are not known: Clauds goes on waiting", unknown.safe.isBusy)
     }
 
-    // MARK: Ask Me First
+    // MARK: Ask
 
     private static func checkAskMode(_ expect: Expect) async {
         func asking() -> Bench {
@@ -880,7 +1156,7 @@ enum SafeSwitchCheck {
             return bench
         }
         let bench = asking()
-        expect("Ask Me First asks before the request", bench.request() == nil && bench.status?.stage == .asking
+        expect("Ask asks before the request", bench.request() == nil && bench.status?.stage == .asking
                && bench.question?.title == "A is near a limit"
                && bench.question?.message == "5h: 96% used. The best account to use next is B. Its fullest limit is at 10%.\n\nIf you switch, Clauds asks the open Code sessions to save their work and pause. This can take 5 minutes or more. Then Claude quits and opens again with B, and the paused sessions continue."
                && bench.question?.buttons.map(\.title) == ["Switch Once", "Always Switch", "Not Now"]
@@ -892,7 +1168,7 @@ enum SafeSwitchCheck {
         bench.look()
         await bench.settle()
         expect("and the switch", bench.events.first == "swap B" && bench.tickets.count == 1 && bench.note != nil)
-        expect("the mode stays Ask Me First", bench.state.mode == .ask && bench.turnedOn == 0)
+        expect("the mode stays Ask", bench.state.mode == .ask && bench.turnedOn == 0)
 
         let always = asking()
         let first = always.answerIt
@@ -900,8 +1176,8 @@ enum SafeSwitchCheck {
         expect("Always Switch asks one more question", always.asked.count == 2 && always.state.mode == .ask
                && always.turnedOn == 0 && always.request() == nil && always.events.isEmpty
                && always.question?.title == "Switch automatically?"
-               && always.question?.buttons.map(\.title) == ["Switch Automatically", "Cancel"])
-        expect("with the text of the menu", always.question?.message == "When the current account reaches 95% of its 5-hour limit or 98% of a weekly limit, Clauds goes to an account that has room. To pick one, it looks at how much of each weekly limit is left and how soon that limit resets, so that less of it is lost. It does not ask. First, it asks the open Code sessions to save their work and pause, and it waits until they are ready. Then Claude quits and opens again, and the paused sessions continue. This needs the worklog-guard plugin and Share Code Sessions.\n\nAnthropic's terms do not say if automatic switching is allowed. Anthropic could restrict an account. You can turn this off in the menu at any time.\n\nUse \"Ask Me First\" if you want to decide each time.")
+               && always.question?.buttons.map(\.title) == ["Always Switch", "Cancel"])
+        expect("with the text of the panel", always.question?.message == "When the current account reaches 95% of its 5-hour limit or 98% of a weekly limit, Clauds goes to an account that has room. To pick one, it looks at how much of each weekly limit is left and how soon that limit resets, so that less of it is lost. It does not ask. First, it asks the open Code sessions to save their work and pause, and it waits until they are ready. Then Claude quits and opens again, and the paused sessions continue. This needs the worklog-guard plugin and Share Code sessions.\n\nAnthropic's terms do not say if automatic switching is allowed. Anthropic could restrict an account. You can turn this off in the panel at any time.\n\nChoose Ask in the panel if you want to decide each time.")
         first?(.confirm)
         first?(.always)
         expect("the first question is closed: its answers do nothing", always.asked.count == 2
@@ -911,7 +1187,7 @@ enum SafeSwitchCheck {
         expect("a new best account leaves the second question open", always.asked.count == 2
                && always.question?.title == "Switch automatically?")
         always.answer(.confirm)
-        expect("yes: the mode is Automatic, and the switch starts", always.state.mode == .auto
+        expect("yes: the mode is Always, and the switch starts", always.state.mode == .auto
                && always.turnedOn == 1 && always.request() != nil && always.status?.stage == .waiting)
         always.look()
         await always.settle()
@@ -1176,7 +1452,7 @@ enum SafeSwitchCheck {
         noRoom.safe.usageRead()
         expect("also after no room", noRoom.tickets.count == 1)
 
-        for (name, change) in [("mode Ask Me First", { (bench: Bench) in bench.state.mode = .ask }),
+        for (name, change) in [("mode Ask", { (bench: Bench) in bench.state.mode = .ask }),
                                ("sharing off", { $0.state.shared = false }),
                                ("Side by Side", { $0.state.sideBySide = true }),
                                ("an other account", { $0.state.activeID = $0.b.id })] {
@@ -1245,7 +1521,7 @@ enum SafeSwitchCheck {
         askWait.safe.conditionsChanged()
         askWait.numbers(10, 90, 90)
         askWait.safe.usageRead()
-        expect("a wait in the mode Ask Me First makes no reset due", askWait.tickets.isEmpty)
+        expect("a wait in the mode Ask makes no reset due", askWait.tickets.isEmpty)
 
         /// A switch that Clauds started and that waits. Session 1 was paused at a limit, and session 2 pauses
         /// because of the request.
@@ -1868,7 +2144,7 @@ extension SafeSwitchCheck {
         ask.safe.usageRead()
         ask.session(2, state: nil)
         ask.safe.tick()
-        expect("Ask Me First: a session without the plugin is added to the text", ask.changes == 1
+        expect("Ask: a session without the plugin is added to the text", ask.changes == 1
                && ask.asked.count == 1
                && ask.question?.message.hasSuffix(" Sessions without the worklog-guard plugin are not asked.") == true)
         ask.numbers(97, 0, 50)
@@ -1997,7 +2273,7 @@ extension SafeSwitchCheck {
                                        limit: .init(label: "5h", fullName: "5h", percent: 96), targetPercent: 10)
         let questions: [(SwitchQuestion, [SwitchQuestion.Choice])] = [
             (SwitchText.ask(current: "A", plan: plan, sessions: [], now: Date()), [.confirm, .always, .cancel]),
-            (SwitchText.automatic(), [.confirm, .cancel]),
+            (SwitchText.automatic(stop: 95), [.confirm, .cancel]),
             (SwitchText.notReady(target: "B", sessions: nil), [.keepWaiting, .switchNow, .cancel]),
             (SwitchText.noNumbers(target: "B"), [.keepWaiting, .switchIfReady, .cancel]),
             (SwitchText.byHandReady(target: "B", anyOpen: true, neverOpened: false, shared: true), [.confirm, .cancel]),
@@ -2090,7 +2366,7 @@ extension SafeSwitchCheck {
             store.applyDemoSwitch(how == "the safe switch" ? .init(stage: .switching, title: "", detail: "") : nil)
             let changes: [(String, () async throws -> Void)] = [
                 ("remove", { try store.remove(c) }),
-                ("Share Code Sessions", { try await store.setShareSessions(false) }),
+                ("Share Code sessions", { try await store.setShareSessions(false) }),
                 ("Side by Side", { try await store.setSideBySide(true) }),
                 ("Sync now", { try await store.syncSessionsNow() }),
                 ("a Claude copy", { try await store.showSideBySide(b) }),
@@ -2181,7 +2457,7 @@ extension SafeSwitchCheck {
         waitAsAppKit(1)
         expect("a switch that does not end: it quits after the time limit", replies == 2)
 
-        // Share Code Sessions, Share Now and Side by Side move folders without a safe switch.
+        // Share Code sessions, Share Now and Side by Side move folders without a safe switch.
         func folders(moving: Bool) {
             store.applyDemo(accounts: [], activeID: nil, sideBySide: false, running: [], usage: [:], isSwitching: moving)
         }
@@ -2639,7 +2915,8 @@ private final class Bench {
             return String(cString: pointer)
         } ?? data.path
         program = resolved + "/claude-code/1/claude.app/Contents/MacOS/claude"
-        state = .init(accounts: [a, b, c], activeID: a.id, usage: [:], mode: .auto, sideBySide: false,
+        state = .init(accounts: [a, b, c], activeID: a.id, usage: [:], mode: .auto, stop: AutoSwitch.fiveHourStop,
+                      sideBySide: false,
                       shared: true, claudeIsOpen: true, isSwitching: false)
         safe = SafeSwitch(world: .init(
             now: { [unowned self] in now },
@@ -3124,7 +3401,7 @@ extension SafeSwitchCheck {
             bench.safe.switchByHand(to: bench.b)
             return bench.question?.message
         }
-        let unseen = " Without Share Code Sessions, B does not see the Code sessions that you have now."
+        let unseen = " Without Share Code sessions, B does not see the Code sessions that you have now."
         let account = "Claude quits and opens again with this account"
         let signIn = "Claude quits and opens again at the sign-in screen, because B was never opened in Claude"
         let stops = ", and unfinished work in open sessions stops."
@@ -3172,7 +3449,7 @@ extension SafeSwitchCheck {
         waits.press("Switch Once")
         waits.state.shared = false
         waits.look()
-        expect("Ask Me First: sharing off ends the wait", !waits.safe.isBusy && waits.request() == nil
+        expect("Ask: sharing off ends the wait", !waits.safe.isBusy && waits.request() == nil
                && waits.events.isEmpty)
     }
 
@@ -3226,7 +3503,7 @@ extension SafeSwitchCheck {
             expect("at the start, \(mode) without sharing: the note in the panel",
                    app.store.autoSwitchNote?.title == "Auto-switch is off"
                        && app.store.autoSwitchNote?.detail
-                       == "It needs Share Code Sessions. To use it, turn on auto-switch again.")
+                       == "It needs Share Code sessions. Turn on both in the panel to use it.")
         }
         let shared = await started(.ask, shared: true)
         expect("at the start with sharing the mode stays", shared.store.autoSwitch == .ask
@@ -3272,7 +3549,7 @@ extension SafeSwitchCheck {
                && toggle(false, open: false, sideBySide: true, .auto) == nil)
 
         // The Auto-Switch picker.
-        let title = "Turn on Share Code Sessions?"
+        let title = "Turn on Share Code sessions?"
         let why = "Auto-switch needs it, because the next account must see the same Code sessions.\n\n"
         let whileOpen = question(title, why + quits + every, "Restart Claude")
         let whileClosed = question(title, why + every, "Turn On")
@@ -3306,24 +3583,24 @@ extension SafeSwitchCheck {
                 && picked.app.writes.isEmpty
         }
         let asks = await pick(.ask, shared: true, [])
-        expect("with sharing, Ask Me First asks nothing", asks.asked.isEmpty && asks.app.store.autoSwitch == .ask
+        expect("with sharing, Ask asks nothing", asks.asked.isEmpty && asks.app.store.autoSwitch == .ask
                && asks.app.quits == 0)
         let automatic = await pick(.auto, shared: true, [true])
         expect("with sharing, the automatic mode asks its question only",
-               automatic.asked == [SwitchText.automatic()] && automatic.app.store.autoSwitch == .auto)
+               automatic.asked == [SwitchText.automatic(stop: 95)] && automatic.app.store.autoSwitch == .auto)
         let no = await pick(.auto, shared: true, [false])
         expect("a no to it changes nothing", no.app.store.autoSwitch == .off && no.app.writes.isEmpty)
 
         let turned = await pick(.ask, shared: false, [true])
-        expect("without sharing, Ask Me First asks to turn it on", turned.asked == [whileOpen])
+        expect("without sharing, Ask asks to turn it on", turned.asked == [whileOpen])
         expect("a yes turns sharing on and selects the mode", turned.app.store.shareSessions
                && turned.app.store.autoSwitch == .ask && turned.app.quits == 1 && turned.app.opens == 1)
         let both = await pick(.auto, shared: false, [true, true])
-        expect("the automatic mode asks its question, then this one", both.asked == [SwitchText.automatic(), whileOpen]
+        expect("the automatic mode asks its question, then this one", both.asked == [SwitchText.automatic(stop: 95), whileOpen]
                && both.app.store.shareSessions && both.app.store.autoSwitch == .auto)
         let first = await pick(.auto, shared: false, [false, true])
         expect("a no to the first question: no second one, nothing changes",
-               first.asked == [SwitchText.automatic()] && unchanged(first))
+               first.asked == [SwitchText.automatic(stop: 95)] && unchanged(first))
         let second = await pick(.auto, shared: false, [true, false])
         expect("a no to the second question changes nothing", second.asked.count == 2 && unchanged(second))
         let closed = await pick(.ask, shared: false, open: false, [true])
@@ -3376,7 +3653,7 @@ extension SafeSwitchCheck {
         cancelled.numbers()
         cancelled.safe.usageRead()
         cancelled.safe.cancel()
-        for (name, bench) in [("Ask Me First asks", asking), ("a click asks", byHand), ("after Cancel", cancelled)] {
+        for (name, bench) in [("Ask asks", asking), ("a click asks", byHand), ("after Cancel", cancelled)] {
             let before = (bench.asked.count, bench.closed, bench.status?.stage)
             bench.safe.switchWithoutWaiting()
             await bench.settle()
@@ -3528,7 +3805,7 @@ extension SafeSwitchCheck {
             return (app, asked)
         }
         // The texts of each question are in `checkDialogs`: here it counts which one was on the screen.
-        let auto = SwitchText.automatic()
+        let auto = SwitchText.automatic(stop: 95)
         let on = SwitchText.turnOnSharing(claudeIsOpen: false), restart = SwitchText.turnOnSharing(claudeIsOpen: true)
         func stopping(_ open: Bool, _ mode: AutoSwitch.Mode) -> SwitchQuestion? {
             SwitchText.sharing(on: false, claudeIsOpen: open, sideBySide: false, mode: mode)

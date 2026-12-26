@@ -59,8 +59,14 @@ enum PanelFacts {
 
     /// `stop`: the percent from which a limit is full. High starts at 80, or 15 points below `stop` if that
     /// is less.
-    static func level(_ percent: Int, stop: Int = AutoSwitch.fiveHourStop) -> Level {
-        percent >= stop ? .full : percent >= min(80, stop - 15) ? .high : .normal
+    static func level(_ percent: Int, stop: Int) -> Level {
+        percent >= stop ? .full : percent >= AutoSwitch.fiveHourEntry(stop: stop) ? .high : .normal
+    }
+
+    /// The level of a limit. The user's `stop` is for the 5-hour limit only: a weekly limit keeps the default.
+    static func level(of limit: Usage.Limit, stop: Int, now: Date) -> Level {
+        level(limit.currentPercent(at: now),
+              stop: AutoSwitch.isFiveHour(limit) ? stop : AutoSwitch.fiveHourStop)
     }
 
     static func levelWord(_ level: Level) -> String? {
@@ -80,13 +86,13 @@ enum PanelFacts {
 
     /// The line under the name of another account. An account that no switch would go to now says when it is
     /// back, if that is known. Nil: there are no numbers, or a limit that could not be read can be full.
-    static func state(of usage: Usage?, stop: Int = AutoSwitch.fiveHourStop, now: Date) -> AccountState? {
+    static func state(of usage: Usage?, stop: Int, now: Date) -> AccountState? {
         guard let usage, !usage.limits.isEmpty else { return nil }
         let limits = usage.limits
         func worst(_ limits: [Usage.Limit]) -> Level {
-            limits.map { level($0.currentPercent(at: now), stop: stop) }.max() ?? .normal
+            limits.map { level(of: $0, stop: stop, now: now) }.max() ?? .normal
         }
-        let blocking = AutoSwitch.overEntry(limits, now: now)
+        let blocking = AutoSwitch.overEntry(limits, stop: stop, now: now)
         guard !blocking.isEmpty else {
             let all = worst(limits)
             guard let text = levelWord(all) ?? (usage.isComplete ? "Ready" : nil) else { return nil }
@@ -99,11 +105,12 @@ enum PanelFacts {
 
     /// The suggestion to show. "First back" says that no other account has room. Its choice leaves out
     /// accounts with old numbers, but their rows can say "Ready", so then the panel shows no suggestion.
-    static func shown(_ suggestion: AutoSwitch.Suggestion?, others: [Usage?], now: Date) -> AutoSwitch.Suggestion? {
+    static func shown(_ suggestion: AutoSwitch.Suggestion?, others: [Usage?], stop: Int,
+                      now: Date) -> AutoSwitch.Suggestion? {
         guard case .firstBack = suggestion else { return suggestion }
         let hasRoom = others.contains { usage in
             guard let usage, usage.isComplete, !usage.limits.isEmpty else { return false }
-            return AutoSwitch.overEntry(usage.limits, now: now).isEmpty
+            return AutoSwitch.overEntry(usage.limits, stop: stop, now: now).isEmpty
         }
         return hasRoom ? nil : suggestion
     }

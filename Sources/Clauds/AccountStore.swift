@@ -16,6 +16,26 @@ struct SavedState: Codable {
     var shareSessions: Bool?
     var autoSwitch: AutoSwitch.Mode?
     var shareInSideBySide: Bool?
+    /// The user's limit for the 5-hour window. No key: not set. Clauds 1.0.1 reads a file with this key.
+    var fiveHourStop: SavedStop?
+}
+
+/// A saved limit. A value that is not a whole number from 50 to 99 reads as not set, and does not make the
+/// whole file unreadable.
+struct SavedStop: Codable {
+    var value: Int?
+
+    init(_ value: Int) { self.value = value }
+
+    init(from decoder: Decoder) throws {
+        let saved = try? decoder.singleValueContainer().decode(Int.self)
+        value = saved.flatMap { AutoSwitch.stopRange.contains($0) ? $0 : nil }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
 }
 
 enum SwitchError: LocalizedError {
@@ -84,14 +104,31 @@ final class AccountStore: ObservableObject {
     @Published private(set) var liveState: [UUID: LiveUsage.State] = [:]
     /// Accounts with a live usage read in progress now. The panel shows an activity indicator for them.
     @Published private(set) var loadingIDs: Set<UUID> = []
-    /// Auto-switch near a limit: off, ask first, or automatic. A new installation asks first (see
-    /// `readState`). Automatic only after the user says yes.
+    /// Auto-switch near a limit: Off, Ask, or Always. A new installation asks first (see `readState`).
+    /// Always only after the user says yes.
     @Published private(set) var autoSwitch: AutoSwitch.Mode = .off
+    /// The limit for the 5-hour window that the user chose. Nil: not set.
+    @Published private(set) var savedStop: Int?
+    /// Set when the saved limit could not go to the plugin at the start: Clauds then works with the number
+    /// that the plugin reads, so that the two never differ.
+    @Published private var pluginStop: Int?
+    /// The percent of the 5-hour limit at which sessions pause and Clauds switches.
+    var stop: Int { pluginStop ?? savedStop ?? AutoSwitch.fiveHourStop }
     /// Shown in the panel after an automatic switch, until the panel closes.
     @Published private(set) var autoSwitchNote: (title: String, detail: String)?
     /// A safe switch that is under way: it asks, waits for the Code sessions, or switches.
     @Published private(set) var switchStatus: SafeSwitch.Status?
     private lazy var safeSwitch = makeSafeSwitch()
+    /// The windows that install the worklog-guard plugin.
+    private(set) lazy var plugin = PluginOffer(world: .init(
+        resources: Bundle.main.resourceURL, supportDir: supportDir,
+        folderStays: supportDir.lastPathComponent != Migration.oldFolderName,
+        folders: { [unowned self] in
+            (claudeDir, accounts.map { $0.id == activeID ? claudeDir : profileDir(for: $0.id) })
+        },
+        isBusy: { [unowned self] in
+            switchStatus != nil || isSwitching || QuestionWindow.isOpen || NSApp.modalWindow != nil
+        }))
     private var safeSwitchTimer: Timer?
     /// Counts the modes that were selected, so that a later pick stays.
     private var modePicks = 0
@@ -118,6 +155,8 @@ final class AccountStore: ObservableObject {
     /// True: fake accounts for the screenshots and the checks. It loads nothing, saves nothing, and never quits
     /// or starts Claude.
     let isDemo: Bool
+    /// False for a demo store without its own folders: it must never write to the real `~/.claude`.
+    private let writesSettings: Bool
     /// Takes the new content of `accounts.json`. Nothing in demo mode. The checks give their own.
     var writeState: (Data) -> Void = { _ in }
 
@@ -141,6 +180,7 @@ final class AccountStore: ObservableObject {
     /// that holds `.claude`.
     init(demo: Bool = false, root: URL? = nil) {
         isDemo = demo
+        writesSettings = !demo || root != nil
         let appSupport = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         claudeDir = appSupport.appendingPathComponent("Claude", isDirectory: true)
         // Data of the old app name moves to the new folder, only while Claude is closed (see Migration).
@@ -217,12 +257,13 @@ final class AccountStore: ObservableObject {
         shareSessions = state.shareSessions ?? true
         autoSwitch = state.autoSwitch ?? .off
         shareInSideBySide = state.shareInSideBySide ?? false
+        savedStop = state.fiveHourStop?.value
     }
 
     private func save() {
         let state = SavedState(accounts: accounts, activeID: activeID, sideBySide: sideBySide,
                                shareSessions: shareSessions, autoSwitch: autoSwitch,
-                               shareInSideBySide: shareInSideBySide)
+                               shareInSideBySide: shareInSideBySide, fiveHourStop: savedStop.map(SavedStop.init))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(state) { writeState(data) }
@@ -286,8 +327,10 @@ final class AccountStore: ObservableObject {
 
     /// Screenshots and checks: puts fake accounts in the panel.
     func applyDemo(accounts: [Account], activeID: UUID?, sideBySide: Bool, running: Set<UUID>, usage: [UUID: Usage],
-                   loading: Set<UUID> = [], states: [UUID: LiveUsage.State] = [:], isSwitching: Bool = false) {
+                   loading: Set<UUID> = [], states: [UUID: LiveUsage.State] = [:], isSwitching: Bool = false,
+                   stop: Int? = nil) {
         guard isDemo else { return }
+        self.savedStop = stop
         self.accounts = accounts
         self.activeID = activeID
         self.sideBySide = sideBySide
@@ -349,13 +392,44 @@ final class AccountStore: ObservableObject {
 
     func clearAutoSwitchNote() { autoSwitchNote = nil }
 
+    // MARK: The limit
+
+    /// A choice in the "Pause at" menu. The plugin reads its own file: both change, or neither.
+    func setStop(_ value: Int, show: @escaping @MainActor (Error) -> Void = { Prompt.error($0) }) {
+        // Also for the number that is shown: the file can hold another one, or none.
+        guard AutoSwitch.stopRange.contains(value) else { return }
+        guard writesSettings, SwitchFiles(claudeHome: claudeHome).writeStop(value) else {
+            let error = SwitchError.message("Clauds could not save the limit for the plugin. Nothing was changed.")
+            return Prompt.later { show(error) }
+        }
+        pluginStop = nil
+        savedStop = value
+        save()
+        // A switch that waits follows the new number at once.
+        if safeSwitch.isBusy { checkAutoSwitch() }
+    }
+
+    /// At the start: the plugin's file gets the saved limit. Without a saved one, a limit that a person wrote in
+    /// the file counts. With none, nothing is written. A limit that counts is always written again: the plugin
+    /// is stricter with JSON than Clauds, and after a comma too many it would use its own number.
+    private func syncStop() {
+        guard writesSettings else { return }
+        let files = SwitchFiles(claudeHome: claudeHome)
+        let inFile = files.readStop()
+        guard let limit = savedStop ?? inFile else { return }
+        if !files.writeStop(limit) { pluginStop = inFile ?? AutoSwitch.fiveHourStop }
+        guard savedStop == nil else { return }
+        savedStop = limit
+        save()
+    }
+
     /// The Auto-Switch picker. `confirm` is true for a yes, and a no changes nothing. Auto-switch needs shared
     /// sessions: without them they are turned on first, and the mode is selected only when that worked.
     @discardableResult
     func selectAutoSwitch(_ mode: AutoSwitch.Mode, confirm: (SwitchQuestion) -> Bool,
                           show: @escaping @MainActor (Error) -> Void = { Prompt.error($0) }) -> Task<Void, Never>? {
         guard mayPickMode(show) else { return nil }
-        if mode == .auto, !confirm(SwitchText.automatic()) { return nil }
+        if mode == .auto, !confirm(SwitchText.automatic(stop: stop)) { return nil }
         let needsSharing = mode != .off && !sideBySide && !shareSessions
         if needsSharing, !confirmQuit({ SwitchText.turnOnSharing(claudeIsOpen: $0) }, confirm) { return nil }
         // A switch can start while a question is open.
@@ -371,7 +445,7 @@ final class AccountStore: ObservableObject {
         }, show: show)
     }
 
-    /// The "Share Code Sessions" toggle. Not for turning it on in Side by Side: that has its own warning.
+    /// The "Share Code sessions" toggle. Not for turning it on in Side by Side: that has its own warning.
     @discardableResult
     func selectShareSessions(_ on: Bool, confirm: (SwitchQuestion) -> Bool,
                              show: @escaping @MainActor (Error) -> Void = { Prompt.error($0) }) -> Task<Void, Never>? {
@@ -405,7 +479,7 @@ final class AccountStore: ObservableObject {
     /// Runs after each live usage read. The safe switch decides, asks, waits and switches (see SafeSwitch).
     /// It does nothing before `startSafeSwitch`, so no command line hook can switch.
     func checkAutoSwitch() {
-        guard !isDemo, safeSwitchTimer != nil else { return }
+        guard !isDemo || claudeApp != nil, safeSwitchTimer != nil else { return }
         safeSwitch.usageRead()
     }
 
@@ -415,12 +489,13 @@ final class AccountStore: ObservableObject {
     func startSafeSwitch() {
         guard !isDemo || claudeApp != nil, safeSwitchTimer == nil else { return }
         safeSwitch.removeLeftOver()
+        syncStop()
         // A saved mode of auto-switch without shared sessions ends here.
         if !sideBySide, !shareSessions, autoSwitch != .off {
             autoSwitch = .off
             save()
             autoSwitchNote = ("Auto-switch is off",
-                              "It needs Share Code Sessions. To use it, turn on auto-switch again.")
+                              "It needs Share Code sessions. Turn on both in the panel to use it.")
         }
         let timer = Timer(timeInterval: SafeSwitch.lookEvery, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.safeSwitch.tick() }
@@ -439,7 +514,7 @@ final class AccountStore: ObservableObject {
 
     /// What the safe switch sees.
     var switchState: SafeSwitch.State {
-        .init(accounts: accounts, activeID: activeID, usage: usage, mode: autoSwitch,
+        .init(accounts: accounts, activeID: activeID, usage: usage, mode: autoSwitch, stop: stop,
               sideBySide: sideBySide, shared: sessionsAreShared, claudeIsOpen: isClaudeRunning,
               isSwitching: isSwitching,
               withoutData: accountsWithoutData)
@@ -728,7 +803,7 @@ final class AccountStore: ObservableObject {
         try await applySessionLayout()
     }
 
-    /// The "Share Code Sessions" switch. In Side by Side it changes the risky setting `shareInSideBySide`.
+    /// The "Share Code sessions" switch. In Side by Side it changes the risky setting `shareInSideBySide`.
     func setShareSessions(_ on: Bool) async throws {
         try await applySessionLayout {
             if self.sideBySide {

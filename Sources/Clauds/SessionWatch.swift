@@ -57,9 +57,10 @@ enum SessionWatch {
     /// - `programs`: pid to program path for every running process. The path is empty when it cannot be read.
     /// - `dataDirs`: the Claude data folders of all accounts.
     /// - `parent`: the process that started a process. Nil: not known.
+    /// - `own`: Clauds. It runs Claude Code's program to install the plugin, and that is no session.
     static func sessions(files: [SessionFile], states: [String: String], paused: [String: Pause],
                          programs: [pid_t: String], dataDirs: [String],
-                         parent: (pid_t) -> pid_t? = { _ in nil }) -> [Session] {
+                         parent: (pid_t) -> pid_t? = { _ in nil }, own: pid_t = getpid()) -> [Session] {
         var result: [Session] = []
         var indexByID: [String: Int] = [:]
         var covered = Set<pid_t>()
@@ -90,7 +91,7 @@ enum SessionWatch {
         // command. The state of that session covers it.
         for (pid, path) in programs.sorted(by: { $0.key < $1.key })
         where !covered.contains(pid) && isSessionProgram(path, dataDirs: dataDirs)
-            && !isStarted(pid, by: covered, parent: parent) {
+            && !isStarted(pid, by: covered.union([own]), parent: parent) {
             result.append(Session(notReady: .unknown))
         }
         return result
@@ -245,7 +246,7 @@ enum SessionWatch {
     }
 
     /// Nil for a link, a pipe, a file that is too large, or a file that cannot be read.
-    private static func readFile(_ name: String, in folder: Int32) -> Data? {
+    static func readFile(_ name: String, in folder: Int32) -> Data? {
         // O_NONBLOCK: a pipe with this name must not stop the app.
         let descriptor = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }

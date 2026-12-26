@@ -120,6 +120,14 @@ enum PanelCheck {
         try FileManager.default.removeItem(at: store.profileDir(for: two[1].id))
         expect("no suggestion of an account without data", height(store, nil) < withSuggestion - 20)
 
+        // The cards and the offer of the plugin use what the store says.
+        store.setStop(70) { _ in }
+        let cards = two.map { MenuContent(store: store, maxHeight: nil).info($0, color: 0) }
+        expect("the cards have the user's limit", store.stop == 70 && cards.allSatisfy { $0.stop == 70 })
+        store.applyDemoSwitch(.init(stage: .waiting, title: "", detail: ""))
+        expect("no offer of the plugin while a switch waits", store.plugin.isBusy)
+        store.applyDemoSwitch(nil)
+
         let normal = Demo.panel(store, dark: true)?.tiffRepresentation
         expect("a picture of the panel", normal != nil && Demo.panel(store, dark: true)?.tiffRepresentation == normal)
         // With that setting on, each picture has the solid lines.
@@ -214,16 +222,28 @@ enum PanelCheck {
         let levels: [(Int, Int, PanelFacts.Level)] = [
             (79, 95, .normal), (80, 95, .high), (94, 95, .high), (95, 95, .full),
             (80, 98, .high), (97, 98, .high), (98, 98, .full),
-            (54, 70, .normal), (55, 70, .high), (69, 70, .high), (70, 70, .full),
+            (54, 70, .normal), (55, 70, .high), (69, 70, .high), (70, 70, .full), (72, 70, .full),
+            (34, 50, .normal), (35, 50, .high), (50, 50, .full), (98, 99, .high), (99, 99, .full),
         ]
         for (percent, stop, level) in levels {
             expect("level of \(percent) with stop \(stop)", PanelFacts.level(percent, stop: stop) == level)
         }
-        expect("the stop is 95 when not given", PanelFacts.level(95) == .full && PanelFacts.level(94) == .high)
+        expect("the user's stop is for the 5-hour limit",
+               PanelFacts.level(of: limit("5h", 72, 60), stop: 70, now: now) == .full
+                   && PanelFacts.level(of: limit("Week", 72, 60), stop: 70, now: now) == .normal
+                   && PanelFacts.level(of: limit("Week", 95, 60), stop: 99, now: now) == .full
+                   && PanelFacts.level(of: limit("5h", 95, 60), stop: 99, now: now) == .high)
 
-        func state(_ five: Int, _ week: Int, fiveIn: Double? = 65, weekIn: Double? = 4000) -> PanelFacts.AccountState? {
-            PanelFacts.state(of: usage([limit("5h", five, fiveIn), limit("Week", week, weekIn)]), now: now)
+        func state(_ five: Int, _ week: Int, fiveIn: Double? = 65, weekIn: Double? = 4000,
+                   stop: Int = AutoSwitch.fiveHourStop) -> PanelFacts.AccountState? {
+            PanelFacts.state(of: usage([limit("5h", five, fiveIn), limit("Week", week, weekIn)]), stop: stop, now: now)
         }
+        expect("stop 70: 72% is full", state(72, 10, fiveIn: nil, stop: 70) == .init(text: "Full", level: .full))
+        expect("stop 70: 72% used says when it is back",
+               state(72, 10, stop: 70) == .init(text: "Back in 1h 05m", level: .full))
+        expect("stop 70: 56% is almost full", state(56, 10, stop: 70) == .init(text: "Back in 1h 05m", level: .high))
+        expect("stop 70: 55% has room", state(55, 10, stop: 70) == .init(text: "Almost full", level: .high))
+        expect("stop 70: a weekly 72% is ready", state(10, 72, stop: 70) == .init(text: "Ready", level: .normal))
         expect("Ready", state(79, 50) == .init(text: "Ready", level: .normal))
         expect("Ready has room for a switch at 80", state(50, 79) == .init(text: "Ready", level: .normal))
         expect("Almost full at 80", state(80, 10) == .init(text: "Almost full", level: .high))
@@ -243,17 +263,18 @@ enum PanelCheck {
         expect("Almost full without a reset time", state(85, 10, fiveIn: nil) == .init(text: "Almost full", level: .high))
         expect("a limit after its reset is empty", state(99, 10, fiveIn: -1) == .init(text: "Ready", level: .normal))
         expect("no numbers: no state",
-               PanelFacts.state(of: nil, now: now) == nil && PanelFacts.state(of: usage([]), now: now) == nil)
+               PanelFacts.state(of: nil, stop: 95, now: now) == nil
+                   && PanelFacts.state(of: usage([]), stop: 95, now: now) == nil)
 
         func unread(_ five: Int, _ week: Int) -> Usage {
             var value = usage([limit("5h", five, 65), limit("Week", week, 4000)])
             value.isComplete = false
             return value
         }
-        expect("a limit that could not be read: not Ready", PanelFacts.state(of: unread(5, 5), now: now) == nil)
+        expect("a limit that could not be read: not Ready", PanelFacts.state(of: unread(5, 5), stop: 95, now: now) == nil)
         expect("but the ones that were read still count",
-               PanelFacts.state(of: unread(5, 85), now: now)?.text == "Almost full"
-               && PanelFacts.state(of: unread(96, 5), now: now)?.text == "Back in 1h 05m")
+               PanelFacts.state(of: unread(5, 85), stop: 95, now: now)?.text == "Almost full"
+               && PanelFacts.state(of: unread(96, 5), stop: 95, now: now)?.text == "Back in 1h 05m")
 
         expect("Resets in", PanelFacts.resetText(limit("5h", 1, 130), now: now) == "Resets in 2h 10m")
         let reset = PanelFacts.resetText(limit("Week", 1, 4000), now: now)
@@ -266,15 +287,18 @@ enum PanelCheck {
         let seat = Account(id: UUID(), name: "Seat 2")
         let firstBack = AutoSwitch.Suggestion.firstBack(seat, now)
         let full = usage([limit("5h", 96, 60)]), oldWithRoom = usage([limit("5h", 5, nil)], live: false)
-        expect("first back shows when no row has room",
-               PanelFacts.shown(firstBack, others: [full, nil, usage([])], now: now) == firstBack)
-        expect("first back is hidden when old numbers show room",
-               PanelFacts.shown(firstBack, others: [full, oldWithRoom], now: now) == nil)
-        expect("a limit that could not be read is no room",
-               PanelFacts.shown(firstBack, others: [full, unread(5, 5)], now: now) == firstBack)
-        expect("a ready account always shows",
-               PanelFacts.shown(.ready(seat), others: [full, oldWithRoom], now: now) == .ready(seat))
-        expect("no suggestion stays none", PanelFacts.shown(nil, others: [full], now: now) == nil)
+        func shown(_ suggestion: AutoSwitch.Suggestion?, _ others: [Usage?],
+                   stop: Int = AutoSwitch.fiveHourStop) -> AutoSwitch.Suggestion? {
+            PanelFacts.shown(suggestion, others: others, stop: stop, now: now)
+        }
+        expect("first back shows when no row has room", shown(firstBack, [full, nil, usage([])]) == firstBack)
+        expect("first back is hidden when old numbers show room", shown(firstBack, [full, oldWithRoom]) == nil)
+        expect("a limit that could not be read is no room", shown(firstBack, [full, unread(5, 5)]) == firstBack)
+        expect("a ready account always shows", shown(.ready(seat), [full, oldWithRoom]) == .ready(seat))
+        expect("no suggestion stays none", shown(nil, [full]) == nil)
+        let at56 = usage([limit("5h", 56, 60)])
+        expect("first back follows the stop: 56% is room at 95, not at 70",
+               shown(firstBack, [at56]) == nil && shown(firstBack, [at56], stop: 70) == firstBack)
 
         // What is wrong with the numbers is never left out.
         let live = usage([limit("5h", 1, 60)])

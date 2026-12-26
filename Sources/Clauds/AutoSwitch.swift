@@ -16,20 +16,25 @@ enum AutoSwitch {
         var title: String {
             switch self {
             case .off: return "Off"
-            case .ask: return "Ask Me First"
-            case .auto: return "Switch Automatically"
+            case .ask: return "Ask"
+            case .auto: return "Always"
             }
         }
     }
 
-    /// The 5-hour limit of the current account is reached at this percent. The plugin pauses here too.
+    /// The 5-hour limit of the current account is reached at this percent, unless the user chose another one.
+    /// The plugin pauses at the same percent. Each decision gets the number as `stop`.
     static let fiveHourStop = 95
+    /// What the user can choose or write by hand. Any other value counts as not set.
+    static let stopRange = 50...99
+    /// The choices of the menu.
+    static let stopChoices = [70, 75, 80, 85, 90, 95, 98]
     /// The same for a weekly limit. Higher, because one point of a week is much more work.
     /// It is also the part of a week that Clauds plans to use.
     static let weeklyStop = 98
     /// Another account is a target only at this percent of its 5-hour limit or less, so that it has
-    /// room for real work. This prevents a switch back and forth.
-    static let fiveHourEntry = 80
+    /// room for real work. This prevents a switch back and forth, also with a low `stop`.
+    static func fiveHourEntry(stop: Int) -> Int { min(80, stop - 15) }
     /// The same for every weekly limit of a target.
     static let weeklyEntry = 93
     /// When the reset is this near, a wait costs less than a restart of Claude.
@@ -86,20 +91,20 @@ enum AutoSwitch {
         return value.limits
     }
 
-    private static func reached(_ limits: [Usage.Limit], now: Date) -> [Usage.Limit] {
-        limits.filter { $0.currentPercent(at: now) >= (isFiveHour($0) ? fiveHourStop : weeklyStop) }
+    private static func reached(_ limits: [Usage.Limit], stop: Int, now: Date) -> [Usage.Limit] {
+        limits.filter { $0.currentPercent(at: now) >= (isFiveHour($0) ? stop : weeklyStop) }
     }
 
     /// Whether a limit of the current account is reached. Nil: not known. `decide` gives `stay` for
     /// both "not reached" and "not known".
-    static func isReached(activeID: UUID?, usage: [UUID: Usage], now: Date) -> Bool? {
+    static func isReached(activeID: UUID?, usage: [UUID: Usage], stop: Int, now: Date) -> Bool? {
         guard let activeID, let mine = known(usage[activeID], now: now) else { return nil }
-        return !reached(mine, now: now).isEmpty
+        return !reached(mine, stop: stop, now: now).isEmpty
     }
 
     /// The limits that keep an account from being a target.
-    static func overEntry(_ limits: [Usage.Limit], now: Date) -> [Usage.Limit] {
-        limits.filter { $0.currentPercent(at: now) > (isFiveHour($0) ? fiveHourEntry : weeklyEntry) }
+    static func overEntry(_ limits: [Usage.Limit], stop: Int, now: Date) -> [Usage.Limit] {
+        limits.filter { $0.currentPercent(at: now) > (isFiveHour($0) ? fiveHourEntry(stop: stop) : weeklyEntry) }
     }
 
     /// When all these limits are reset. Nil when there is no limit or one reset time is not known.
@@ -117,9 +122,9 @@ enum AutoSwitch {
     }
 
     /// Rules 3 to 5: the account to switch to, and its fullest limit. Nil: no other account has room.
-    private static func pick(_ others: [Other], now: Date) -> (account: Account, fullest: Int)? {
+    private static func pick(_ others: [Other], stop: Int, now: Date) -> (account: Account, fullest: Int)? {
         let candidates = others
-            .filter { overEntry($0.limits, now: now).isEmpty }
+            .filter { overEntry($0.limits, stop: stop, now: now).isEmpty }
             .map { (account: $0.account,
                     score: score($0.limits, now: now),
                     fiveHour: $0.limits.first(where: isFiveHour)?.currentPercent(at: now) ?? 0,
@@ -133,13 +138,13 @@ enum AutoSwitch {
 
     /// The next account for the panel, also while no limit is reached. It does not need the numbers of the
     /// current account. Nil: there is nothing to name, or nothing is known.
-    static func suggestion(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], now: Date,
+    static func suggestion(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], stop: Int, now: Date,
                            withoutData: Set<UUID> = [], sideBySide: Bool = false) -> Suggestion? {
         guard !sideBySide, let activeID, accounts.contains(where: { $0.id == activeID }) else { return nil }
         let others = others(accounts: accounts, activeID: activeID, usage: usage, now: now, withoutData: withoutData)
-        if let pick = pick(others, now: now) { return .ready(pick.account) }
+        if let pick = pick(others, stop: stop, now: now) { return .ready(pick.account) }
         let back = others.compactMap { other in
-            freeAt(overEntry(other.limits, now: now)).map { (account: other.account, date: $0) }
+            freeAt(overEntry(other.limits, stop: stop, now: now)).map { (account: other.account, date: $0) }
         }
         // `min` gives the first of equal times: the order in the panel.
         return back.min { $0.date < $1.date }.map { .firstBack($0.account, $0.date) }
@@ -147,13 +152,13 @@ enum AutoSwitch {
 
     /// The decision for now. Uses only live and new numbers.
     /// `withoutData`: accounts that Claude never opened. They are as if they were not there.
-    static func decide(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], now: Date,
+    static func decide(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], stop: Int, now: Date,
                        withoutData: Set<UUID> = []) -> Decision {
         func percent(_ limit: Usage.Limit) -> Int { limit.currentPercent(at: now) }
 
         guard let activeID, accounts.contains(where: { $0.id == activeID }),
               let mine = known(usage[activeID], now: now) else { return .stay }
-        let reached = reached(mine, now: now)
+        let reached = reached(mine, stop: stop, now: now)
         guard let limit = reached.max(by: { percent($0) < percent($1) }) else { return .stay }
         let mineFreeAt = freeAt(reached)
         if let mineFreeAt, mineFreeAt.timeIntervalSince(now) <= shortWait {
@@ -161,11 +166,11 @@ enum AutoSwitch {
         }
 
         let others = others(accounts: accounts, activeID: activeID, usage: usage, now: now, withoutData: withoutData)
-        if let pick = pick(others, now: now) {
+        if let pick = pick(others, stop: stop, now: now) {
             return .switchTo(Proposal(target: pick.account, limit: limit, targetPercent: pick.fullest))
         }
 
-        let times = [mineFreeAt] + others.map { freeAt(overEntry($0.limits, now: now)) }
+        let times = [mineFreeAt] + others.map { freeAt(overEntry($0.limits, stop: stop, now: now)) }
         guard let first = times.compactMap({ $0 }).min() else { return .noRoom(limit: limit) }
         return .wait(until: first, limit: limit)
     }
@@ -206,10 +211,11 @@ enum AutoSwitch {
             return usage(limits, live: live, age: age)
         }
         /// The values are for A (the current account), B, C, D, E.
-        func run(_ values: [Usage?], accounts: [Account]? = nil, withoutData: [Account] = []) -> Decision {
+        func run(_ values: [Usage?], accounts: [Account]? = nil, withoutData: [Account] = [],
+                 stop: Int = fiveHourStop) -> Decision {
             var byID: [UUID: Usage] = [:]
             for (account, value) in zip(all, values) { byID[account.id] = value }
-            return decide(accounts: accounts ?? all, activeID: a.id, usage: byID, now: now,
+            return decide(accounts: accounts ?? all, activeID: a.id, usage: byID, stop: stop, now: now,
                           withoutData: Set(withoutData.map(\.id)))
         }
         func goes(_ decision: Decision, _ account: Account) -> Bool {
@@ -454,14 +460,37 @@ enum AutoSwitch {
         expect("an account without data gives no wait time",
                waits(run([full, use(81, 0, fiveIn: 1), use(81, 0, fiveIn: 2)], withoutData: [b]), 2))
 
+        // The limit that the user chose moves the point of a switch and the room that a target needs.
+        for stop in [50, 70, 80, 95, 98, 99] {
+            expect("stop \(stop): one percent below it stays", run([use(stop - 1, 10), empty], stop: stop) == .stay)
+            expect("stop \(stop): reached", goes(run([use(stop, 10), empty], stop: stop), b))
+            let entry = stop == 50 ? 35 : stop == 70 ? 55 : stop == 80 ? 65 : 80
+            expect("stop \(stop): a target at \(entry)", goes(run([use(100, 10), use(entry, 0)], stop: stop), b))
+            expect("stop \(stop): a target at \(entry + 1) is too full",
+                   waits(run([use(100, 10, fiveIn: 3), use(entry + 1, 0, fiveIn: 1)], stop: stop), 1))
+            expect("stop \(stop): the weekly stop stays 98",
+                   run([use(10, 97), empty], stop: stop) == .stay && goes(run([use(10, 98), empty], stop: stop), b))
+            expect("stop \(stop): the weekly entry stays 93",
+                   goes(run([use(100, 10), use(0, 93)], stop: stop), b)
+                       && waits(run([use(100, 10), use(0, 94, weekIn: 1)], stop: stop), 1))
+            expect("stop \(stop): isReached",
+                   isReached(activeID: a.id, usage: [a.id: use(stop, 10)], stop: stop, now: now) == true
+                       && isReached(activeID: a.id, usage: [a.id: use(stop - 1, 10)], stop: stop, now: now) == false)
+        }
+        expect("the default stop is 95 and its entry is 80", fiveHourStop == 95 && fiveHourEntry(stop: 95) == 80)
+
         // The suggestion of the panel.
         func suggest(_ values: [Usage?], accounts: [Account]? = nil, activeID: UUID? = a.id,
-                     withoutData: [Account] = [], sideBySide: Bool = false) -> Suggestion? {
+                     withoutData: [Account] = [], sideBySide: Bool = false,
+                     stop: Int = fiveHourStop) -> Suggestion? {
             var byID: [UUID: Usage] = [:]
             for (account, value) in zip(all, values) { byID[account.id] = value }
-            return suggestion(accounts: accounts ?? all, activeID: activeID, usage: byID, now: now,
+            return suggestion(accounts: accounts ?? all, activeID: activeID, usage: byID, stop: stop, now: now,
                               withoutData: Set(withoutData.map(\.id)), sideBySide: sideBySide)
         }
+        expect("stop 70: an account at 56 is not ready, one at 55 is",
+               suggest([empty, use(56, 0, fiveIn: 2)], stop: 70) == .firstBack(b, after(2))
+                   && suggest([empty, use(55, 0)], stop: 70) == .ready(b))
         expect("below the limit: the account whose week is lost first is ready",
                suggest([use(10, 10), use(0, 0, weekIn: 100), use(0, 0, weekIn: 10)]) == .ready(c))
         expect("suggestion without numbers of the current account", suggest([nil, empty]) == .ready(b))
@@ -500,7 +529,8 @@ enum AutoSwitch {
         /// Often near the entry numbers.
         func anyPercent() -> Int { roll(2) == 0 ? 75 + roll(26) : roll(75) }
         var picks = 0, waitsSeen = 0, differences = 0
-        for _ in 0..<5000 {
+        var picksAtChosen = 0, tooFull = 0
+        for turn in 0..<5000 {
             let list = Array(all.prefix(2 + roll(4)))
             var byID: [UUID: Usage] = [:]
             for account in list.dropFirst() where roll(10) != 0 {
@@ -511,12 +541,25 @@ enum AutoSwitch {
                                        live: roll(12) != 0, age: roll(12) == 0 ? 1000 : 60)
             }
             // The current account is at a limit that resets in 3 hours.
-            byID[a.id] = use(95 + roll(6), roll(98))
+            let stop = fiveHourStop
+            byID[a.id] = use(stop + roll(6), roll(98))
             let without = Set(list.filter { _ in roll(6) == 0 }.map(\.id))
-            let decision = decide(accounts: list, activeID: a.id, usage: byID, now: now, withoutData: without)
-            let named = suggestion(accounts: list, activeID: a.id, usage: byID, now: now, withoutData: without)
+            let decision = decide(accounts: list, activeID: a.id, usage: byID, stop: stop, now: now,
+                                  withoutData: without)
+            let named = suggestion(accounts: list, activeID: a.id, usage: byID, stop: stop, now: now,
+                                   withoutData: without)
+            // A switch with a stop of its own never goes to an account that is within 15 points of it.
+            let chosen = 50 + turn % 50
+            if case .switchTo(let plan) = decide(accounts: list, activeID: a.id,
+                                                 usage: byID.merging([a.id: use(100, 10)]) { $1 },
+                                                 stop: chosen, now: now, withoutData: without) {
+                picksAtChosen += 1
+                let five = byID[plan.target.id]?.limits.first(where: isFiveHour)?.currentPercent(at: now) ?? 0
+                if five > chosen - 15 || five > 80 { tooFull += 1 }
+            }
             byID[a.id] = nil
-            if suggestion(accounts: list, activeID: a.id, usage: byID, now: now, withoutData: without) != named {
+            if suggestion(accounts: list, activeID: a.id, usage: byID, stop: stop, now: now,
+                          withoutData: without) != named {
                 differences += 1
             }
             switch decision {
@@ -534,6 +577,7 @@ enum AutoSwitch {
                 differences += 1
             }
         }
+        expect("no switch goes to an account within 15 points of the stop", tooFull == 0 && picksAtChosen > 300)
         expect("at a limit, the suggestion agrees with the decision", differences == 0)
         expect("the random cases have picks and waits", picks > 500 && waitsSeen > 300)
 
@@ -541,8 +585,9 @@ enum AutoSwitch {
         expect("the current account is not in the list: stay", run([full, empty], accounts: [b, c]) == .stay)
         expect("no numbers for the current account: stay", run([nil, empty]) == .stay)
         expect("no current account: stay",
-               decide(accounts: all, activeID: nil, usage: [b.id: empty], now: now) == .stay)
-        expect("no accounts: stay", decide(accounts: [], activeID: nil, usage: [:], now: now) == .stay)
+               decide(accounts: all, activeID: nil, usage: [b.id: empty], stop: fiveHourStop, now: now) == .stay)
+        expect("no accounts: stay",
+               decide(accounts: [], activeID: nil, usage: [:], stop: fiveHourStop, now: now) == .stay)
         return failures
     }
 }

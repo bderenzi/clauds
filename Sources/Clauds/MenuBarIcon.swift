@@ -22,10 +22,11 @@ final class MenuBarIcon {
 
     /// The same numbers count as known as for auto-switch (`AutoSwitch.isReached`).
     static func state(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], sideBySide: Bool,
-                      switching: Bool, now: Date) -> State {
+                      switching: Bool, stop: Int, now: Date) -> State {
         if switching { return .switching }
         guard !sideBySide, let activeID, accounts.contains(where: { $0.id == activeID }),
-              let reached = AutoSwitch.isReached(activeID: activeID, usage: usage, now: now) else { return .resting }
+              let reached = AutoSwitch.isReached(activeID: activeID, usage: usage, stop: stop, now: now)
+        else { return .resting }
         if reached { return .reached }
         guard let fiveHour = usage[activeID]?.limits.first(where: AutoSwitch.isFiveHour) else { return .resting }
         return .percent(fiveHour.currentPercent(at: now))
@@ -113,7 +114,8 @@ final class MenuBarIcon {
     /// Shows the state of the store. It draws again only when the whole percent or the state changes.
     func update() {
         let state = Self.state(accounts: store.accounts, activeID: store.activeID, usage: store.usage,
-                               sideBySide: store.sideBySide, switching: store.isMoving, now: now())
+                               sideBySide: store.sideBySide, switching: store.isMoving, stop: store.stop,
+                               now: now())
         let text = Self.text(state, account: store.activeAccount?.name)
         if text != shownText {
             shownText = text
@@ -161,9 +163,9 @@ final class MenuBarIcon {
                   sampledAt: now.addingTimeInterval(-age), isLive: live)
         }
         func state(_ value: Usage?, activeID: UUID? = account.id, sideBySide: Bool = false,
-                   switching: Bool = false) -> State {
+                   switching: Bool = false, stop: Int = AutoSwitch.fiveHourStop) -> State {
             Self.state(accounts: [account], activeID: activeID, usage: value.map { [account.id: $0] } ?? [:],
-                       sideBySide: sideBySide, switching: switching, now: now)
+                       sideBySide: sideBySide, switching: switching, stop: stop, now: now)
         }
 
         // The state.
@@ -173,6 +175,10 @@ final class MenuBarIcon {
         expect("95%: reached", state(usage(95)) == .reached)
         expect("100%: reached", state(usage(100)) == .reached)
         expect("weekly limit reached", state(usage(10, week: 98)) == .reached)
+        expect("stop 70: 72% is reached", state(usage(72), stop: 70) == .reached)
+        expect("stop 70: 69% is not", state(usage(69), stop: 70) == .percent(69))
+        expect("stop 99: 98% is not reached", state(usage(98), stop: 99) == .percent(98))
+        expect("stop 50: a weekly 97 is not reached", state(usage(10, week: 97), stop: 50) == .percent(10))
         expect("no numbers: resting", state(nil) == .resting)
         expect("numbers that are not live: resting", state(usage(100, live: false)) == .resting)
         expect("old numbers: resting", state(usage(50, age: 3600)) == .resting)
@@ -184,7 +190,7 @@ final class MenuBarIcon {
         expect("no current account: resting", state(usage(100), activeID: nil) == .resting)
         expect("current account not in the list: resting",
                Self.state(accounts: [], activeID: account.id, usage: [account.id: usage(50)], sideBySide: false,
-                          switching: false, now: now) == .resting)
+                          switching: false, stop: 95, now: now) == .resting)
         expect("switching", state(usage(50), switching: true) == .switching)
         expect("switching in Side by Side", state(nil, sideBySide: true, switching: true) == .switching)
 
@@ -235,6 +241,16 @@ final class MenuBarIcon {
         show(usage(95))
         show(usage(100))
         expect("still reached: no redraw", alphas.count == 4 && texts.last == "Clauds. Work: limit reached.")
+
+        func show(_ value: Usage, stop: Int) {
+            store.applyDemo(accounts: [account], activeID: account.id, sideBySide: false, running: [],
+                            usage: [account.id: value], stop: stop)
+            wait()
+        }
+        show(usage(72), stop: 70)
+        expect("the store's stop: 72% is reached at 70", texts.last == "Clauds. Work: limit reached.")
+        show(usage(72), stop: 80)
+        expect("and not at 80", texts.last == "Clauds. Work: 72% of the 5-hour limit used.")
 
         expect("no timer before a switch", icon.timer == nil)
         show(usage(10), switching: true)
