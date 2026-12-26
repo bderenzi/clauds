@@ -35,7 +35,7 @@ def text(length):
     return ("ab, " * (length // 4 + 1))[:length]
 
 
-def assistant(tokens, sidechain=False, model="claude-test", pad=None, message_id=None):
+def assistant(tokens, sidechain=False, model="claude-test", pad=None, message_id=None, age=None):
     record = {"type": "assistant", "isSidechain": sidechain, "message": {
         "model": model, "usage": {
             "input_tokens": 10, "cache_creation_input_tokens": 1000,
@@ -44,6 +44,9 @@ def assistant(tokens, sidechain=False, model="claude-test", pad=None, message_id
         record["message"]["content"] = [{"type": "text", "text": pad}]
     if message_id is not None:
         record["message"]["id"] = message_id
+    if age is not None:  # seconds before now, as Claude Code writes the time
+        moment = datetime.datetime.fromtimestamp(time.time() - age, datetime.timezone.utc)
+        record["timestamp"] = moment.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     return record
 
 
@@ -145,9 +148,10 @@ class GuardTestCase(unittest.TestCase):
         return output["additionalContext"]
 
     def state_files(self, with_path=False):
-        """State file names; the per-session <sid>.path file is left out unless asked for."""
+        """State file names; the per-session <sid>.path and <sid>.compacted files are left out
+        unless asked for."""
         names = sorted(p.name for p in self.state.glob("*")) if self.state.exists() else []
-        return names if with_path else [n for n in names if not n.endswith(".path")]
+        return names if with_path else [n for n in names if not n.endswith((".path", ".compacted"))]
 
 
 class CheckpointTest(GuardTestCase):
@@ -652,6 +656,83 @@ class RearmTest(GuardTestCase):
         self.assertEqual(self.state_files(), [])
 
 
+class AfterCompactionTest(GuardTestCase):
+    """A message that waited during the compaction: its hook can run before the boundary is
+    in the transcript, which then still ends with the usage of before the compaction."""
+
+    def compact(self, *records):
+        self.write_transcript(*records)
+        self.run_hook("SessionStart", W400, source="compact")
+
+    def test_old_usage_after_a_compaction_does_not_warn(self):
+        old = assistant(368_000, message_id="old", age=40)
+        self.write_transcript(old)
+        self.assertIn("~368k", self.run_hook("PostToolUse", W400))
+        self.compact(old)
+        for event in ("UserPromptSubmit", "PostToolUse"):
+            self.assertIsNone(self.run_hook(event, W400))
+        self.assertFalse((self.state / "s1.cp0").exists())
+
+    def test_the_real_crossing_of_the_cycle_still_warns(self):
+        old = assistant(368_000, message_id="old", age=40)
+        self.compact(old)
+        self.assertIsNone(self.run_hook("UserPromptSubmit", W400))
+        self.write_transcript(old, BOUNDARY, assistant(150_000, message_id="n1", age=0))
+        self.assertIsNone(self.run_hook("PostToolUse", W400))
+        self.write_transcript(old, BOUNDARY, assistant(320_000, message_id="n2", age=0))
+        self.assertIn("~320k", self.run_hook("PostToolUse", W400))
+        self.assertTrue((self.state / "s1.cp0").exists())
+
+    def test_old_results_after_the_old_usage_do_not_warn_either(self):
+        self.compact(assistant(300_000, message_id="old", age=40), tool_result("r1", 60_000))
+        self.assertIsNone(self.run_hook("UserPromptSubmit", W400))
+
+    def test_a_record_written_late_or_again_after_the_boundary_is_old_too(self):
+        self.compact(assistant(350_000, message_id="o1", age=60))
+        self.write_transcript(assistant(350_000, message_id="o1", age=60), BOUNDARY,
+                              assistant(368_000, message_id="o2", age=40))
+        self.assertIsNone(self.run_hook("UserPromptSubmit", W400))
+
+    def test_a_record_without_a_usable_time_counts(self):
+        for value in (None, "", "yesterday", 5):
+            with self.subTest(value=value):
+                record = assistant(320_000)
+                if value is not None:
+                    record["timestamp"] = value
+                self.compact(record)
+                self.assertIn("~320k", self.run_hook("UserPromptSubmit", W400))
+
+    def test_other_session_starts_do_not_hide_the_usage(self):
+        for source in ("startup", "resume", "clear"):
+            with self.subTest(source=source):
+                self.write_transcript(assistant(320_000, age=40))
+                self.run_hook("SessionStart", W400, source=source)
+                self.assertIn("~320k", self.run_hook("UserPromptSubmit", W400))
+                (self.state / "s1.cp0").unlink()
+
+    def test_a_compaction_time_in_the_future_or_unreadable_is_ignored(self):
+        for content in (str(time.time() + 3_600), "x", "nan", ""):
+            with self.subTest(content=content):
+                self.compact(assistant(320_000, age=40))
+                (self.state / "s1.compacted").write_text(content)
+                self.assertIn("~320k", self.run_hook("UserPromptSubmit", W400))
+
+    def test_only_this_session_is_affected(self):
+        self.compact(assistant(320_000, age=40))
+        (self.root / "s2.jsonl").write_text(json.dumps(assistant(320_000, age=40)) + "\n")
+        self.assertIn("~320k", self.run_hook("UserPromptSubmit", W400, session_id="s2"))
+
+    def test_the_compaction_file_is_pruned_when_old(self):
+        self.state.mkdir(parents=True)
+        stale, fresh = self.state / "old.compacted", self.state / "new.compacted"
+        for entry in (stale, fresh):
+            entry.write_text("1")
+        os.utime(stale, (time.time() - 15 * DAY,) * 2)
+        self.write_transcript(assistant(1_000))
+        self.run_hook("UserPromptSubmit", W400)
+        self.assertEqual((stale.exists(), fresh.exists()), (False, True))
+
+
 class WarningTest(GuardTestCase):
     def test_warning_names_scratchpad_log_and_creates_folder(self):
         self.write_transcript(assistant(320_000))
@@ -1064,11 +1145,11 @@ class PathStabilityTest(GuardTestCase):
     def test_path_file_survives_compaction_and_is_pruned_when_old(self):
         self.run_hook("SessionStart", source="startup")
         self.run_hook("SessionStart", source="compact")
-        self.assertEqual(self.state_files(with_path=True), ["s1.path"])
+        self.assertEqual(self.state_files(with_path=True), ["s1.compacted", "s1.path"])
         stamp = time.time() - 15 * DAY
         os.utime(self.state / "s1.path", (stamp, stamp))
         worklog_guard.prune_old_state(self.state)
-        self.assertEqual(self.state_files(with_path=True), [])
+        self.assertEqual(self.state_files(with_path=True), ["s1.compacted"])
 
     def test_invalid_recorded_path_is_replaced(self):
         self.state.mkdir(parents=True)

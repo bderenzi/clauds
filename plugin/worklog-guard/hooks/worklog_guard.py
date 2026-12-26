@@ -54,7 +54,9 @@ compaction, plus an estimate of every tool result recorded after it (strings: le
 images, documents and long base64 strings: a flat 1600), plus (PostToolUse) the current
 tool_response unless its tool_use_id is already in the transcript. Fields of a tool_response
 that Claude never sees (originalFile, structuredPatch, oldString, newString, and a Write's
-content) are ignored.
+content) are ignored. A usage record that is older than the last compaction of this session
+(marker <session-id>.compacted in the state directory) is not measured: a message that waited
+during the compaction gets here before Claude Code has written the boundary.
 
 Checkpoints (tokens, first match wins):
   WORKLOG_WARN_TOKENS               explicit comma-separated list, e.g. "340000" or
@@ -256,13 +258,28 @@ def rearm_count(directory, session_id):
 
 def prune_old_state(directory):
     cutoff = time.time() - STATE_MAX_AGE_SECONDS
-    for pattern in ("*.cp*", "*.blk*", "*.rearm", "*.path", "*.injected", "*.stop", "*.quiet", "*.warned"):  # *.warned: markers left by 1.0.0
+    for pattern in ("*.cp*", "*.blk*", "*.rearm", "*.path", "*.injected", "*.stop", "*.quiet", "*.compacted",
+                    "*.warned"):  # *.warned: markers left by 1.0.0
         for entry in directory.glob(pattern):
             try:
                 if entry.stat().st_mtime < cutoff:
                     entry.unlink()
             except OSError:
                 pass
+
+
+def record_compaction(directory, session_id):
+    (directory / f"{session_id}.compacted").write_text(str(time.time()))
+
+
+def last_compaction(directory, session_id):
+    """When this session was last compacted (seconds), or None. A time in the future, from
+    before the clock was set back, would hide every new answer, so it does not count."""
+    try:
+        moment = float((directory / f"{session_id}.compacted").read_text())
+    except (OSError, ValueError):
+        return None
+    return moment if moment <= time.time() else None
 
 
 def scratchpad_dir(data):
@@ -1035,9 +1052,19 @@ def tool_results(record):
             if isinstance(item, dict) and item.get("type") == "tool_result"]
 
 
+def record_time(record):
+    """The time of a transcript record in seconds, or None if it has none that can be read."""
+    try:
+        # Python before 3.11 does not know the "Z".
+        return datetime.datetime.fromisoformat(
+            record["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def classify(line):
-    """One transcript line -> ("assistant", (message id, tokens or None)) for a main-thread
-    assistant record, ("boundary", 0) for a compaction boundary, ("results", [...]) for a
+    """One transcript line -> ("assistant", (message id, tokens or None, time or None)) for a
+    main-thread assistant record, ("boundary", 0) for a compaction boundary, ("results", [...]) for a
     main-thread user record with tool results, or None for anything irrelevant."""
     if (b"assistant" not in line and b"compact_boundary" not in line
             and b"tool_result" not in line):
@@ -1055,7 +1082,7 @@ def classify(line):
     if record.get("type") == "assistant":
         message = record.get("message")
         message_id = message.get("id") if isinstance(message, dict) else None
-        return ("assistant", (message_id, assistant_tokens(record)))
+        return ("assistant", (message_id, assistant_tokens(record), record_time(record)))
     if record.get("type") == "user":
         results = tool_results(record)
         return ("results", results) if results else None
@@ -1090,7 +1117,7 @@ def reverse_lines(handle, size):
 def scan_transcript(transcript_path):
     """Read the transcript backwards. Returns (usage tokens, estimated tokens of the tool
     results recorded after the context was last measured, set of their tool_use_ids, message
-    id of the usage record).
+    id of the usage record, time of the usage record or None).
 
     The newest assistant record with usage gives the usage and its message id. One response
     with parallel tool calls is written as several assistant records sharing that id,
@@ -1100,7 +1127,7 @@ def scan_transcript(transcript_path):
     different assistant id, a compaction boundary or the scan cap. Usage is 0 when a
     boundary comes first or nothing qualifies."""
     usage, pending, seen = 0, 0, set()
-    anchor, measured = None, False
+    anchor, measured, moment = None, False, None
     tentative, tentative_ids = 0, set()
     with open(transcript_path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
@@ -1119,11 +1146,11 @@ def scan_transcript(transcript_path):
                     pending += total
                     seen |= ids
             elif kind == "assistant":
-                message_id, tokens = value
+                message_id, tokens, written = value
                 if not measured:
                     if not tokens:
                         continue
-                    usage, measured, anchor = tokens, True, message_id
+                    usage, measured, anchor, moment = tokens, True, message_id, written
                     if anchor is None:
                         break
                 elif message_id == anchor:
@@ -1134,26 +1161,26 @@ def scan_transcript(transcript_path):
                     break
             else:  # compaction boundary
                 break
-    return usage, pending, seen, (anchor if measured else None)
+    return usage, pending, seen, (anchor if measured else None), moment
 
 
 def measure(data):
     """(transcript usage, estimated tokens not yet reflected in that usage, message id of
-    the usage record). The second part is the tool results recorded after the usage, plus
+    the usage record, its time or None). The second part is the tool results recorded after the usage, plus
     (PostToolUse) the current result unless the transcript already has it: the transcript
     is written asynchronously."""
     transcript = data.get("transcript_path")
     if not transcript or not os.path.exists(transcript):
-        return 0, 0, None
-    usage, pending, seen, anchor = scan_transcript(transcript)
+        return 0, 0, None, None
+    usage, pending, seen, anchor, moment = scan_transcript(transcript)
     if (data.get("hook_event_name") == "PostToolUse" and "tool_response" in data
             and data.get("tool_use_id") not in seen):
         pending += response_tokens(data)
-    return usage, pending, anchor
+    return usage, pending, anchor, moment
 
 
 def estimate_tokens(data):
-    usage, pending, _ = measure(data)
+    usage, pending, _, _ = measure(data)
     return usage + pending
 
 
@@ -1274,8 +1301,12 @@ def after_resume(data, directory, log):
 
 
 def after_compaction(data, directory, log):
-    """Compaction content for SessionStart (or None); clears this cycle's checkpoints."""
-    had_warning = clear_state(directory, data["session_id"]) if directory is not None else False
+    """Compaction content for SessionStart (or None); clears this cycle's checkpoints and
+    records the time of the compaction."""
+    had_warning = False
+    if directory is not None:
+        had_warning = clear_state(directory, data["session_id"])
+        attempt(record_compaction, directory, data["session_id"])
     source = log_to_inject(data, directory, log)
     if source is not None:
         snapshot = log_snapshot(source)
@@ -1364,7 +1395,10 @@ def maybe_warn(data, directory):
     if not transcript or not os.path.exists(transcript):
         return
     session_id = data["session_id"]
-    usage, pending, anchor = measure(data)
+    usage, pending, anchor, moment = measure(data)
+    compacted = last_compaction(directory, session_id)
+    if moment is not None and compacted is not None and moment < compacted:
+        return  # Claude has not answered since the compaction: this is the size from before it
     tokens = usage + pending
     points = checkpoints()
     rearm_false_alarm(directory, session_id, points, usage, tokens, anchor)

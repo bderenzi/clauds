@@ -146,6 +146,8 @@ Claude Code has no token-threshold hook event, so the script estimates the main-
 
 Results recorded after a compaction boundary still count; usage before the boundary does not.
 
+**Directly after a compaction.** A message that waited during the compaction reaches the hooks about 0.1 seconds after it, when the transcript can still end with the usage of before it. The hook therefore records the time of each compaction in `<session-id>.compacted` in the state directory, and gives no warning while the newest usage record is older than that. Without this, the plugin asked for the log at the wrong moment and, since each checkpoint fires once per cycle, not again before the next compaction (fixed in 1.6.0 after it was seen in real sessions). A record without a readable time counts as new, and a compaction time in the future (the clock was set back) is ignored.
+
 From v2.1.334, Claude Code defaults to a 400K auto-compact window on current 1M models. The plugin does not see that default: it computes its checkpoint from `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and assumes a 1M window when that is unset, so keep the variable set (see below), or compaction arrives before the warning. Auto-compaction runs roughly 33k tokens below the compaction window (observed, not a documented constant: about 30k below a 100k window in three auto-compactions, about 32k below a 1M window in one), and the warning leaves another margin of 15% of the window, at most 50k:
 
 ```
