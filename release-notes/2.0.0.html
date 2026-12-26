@@ -47,17 +47,23 @@
   <li>Choose <b>Save and Switch</b>. The sessions save their work and pause. Background work can need 5 minutes or more to stop.</li>
   <li>Clauds switches when all of them are ready. After the switch, the sessions continue.</li>
 </ol>
+<p>You can see messages in your sessions that you did not write. They come from the work log plugin: one asks a session to save its work, and one asks it to continue. Work that you stopped yourself does not start again.</p>
 <p>Do not want to wait? <b>Switch Now</b> switches at once. Work that is not saved stops.</p>
 
 <h3>The work log plugin</h3>
-<p>Your sessions can save their work only with <b>worklog-guard</b>, a free plugin for Claude Code. It comes with Clauds. It also saves a work log before Claude shortens a long conversation, so a session forgets less.</p>
+<p>Your sessions can save their work only with <b>worklog-guard</b>, a free plugin for Claude Code. It comes with Clauds. It asks each session to write down its goal, its state, and its next steps:</p>
+<ul>
+  <li><b>Before a switch,</b> so that the session can continue with the next account.</li>
+  <li><b>Near a usage limit.</b> The session then pauses, so that the limit does not cut off its work.</li>
+  <li><b>Before Claude shortens a long conversation,</b> so that the session forgets less.</li>
+</ul>
 <p><b>How to get it</b></p>
 <ol>
   <li>After this update, Clauds asks if you want it. Or open the gear menu and choose <b>Work Log Plugin&hellip;</b>.</li>
   <li>Click <b>Install for Me</b>. It works for all your Claude accounts on this Mac.</li>
   <li>Quit Claude and open it again when it suits you. Then your open sessions use it too.</li>
 </ol>
-<p class="note">Do you manage an organization on claude.ai? Choose <b>For My Organization&hellip;</b> to add the plugin for all members. If your organization has it already, you do not have to do anything.</p>
+<p class="note">Do you manage an organization on claude.ai? Choose <b>For My Organization&hellip;</b> to add the plugin for all members. If your organization has it already, you do not have to install it. The same window tells you if the organization needs a newer version.</p>
 
 <h3>Near a limit: Off, Ask, or Always</h3>
 <p>Clauds can act when the current account is near a limit. The setting is now in the panel, next to <b>Near a limit</b>.</p>
@@ -71,8 +77,9 @@
 <h3>Pause at: you set the limit</h3>
 <p>Sessions pause at 95% of the 5-hour limit. Do you have long tasks with many helpers? Then give them more time: click the number next to <b>Pause at</b> and choose a lower one, for example 85%. Weekly limits always count from 98%.</p>
 
-<h3>An icon that shows your usage</h3>
-<p>The star in the menu bar goes around the cloud as your 5-hour limit fills up.</p>
+<h3>New icons</h3>
+<p><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/icon.png" width="96" alt="The new app icon: a cloud, and a star that goes around it"></p>
+<p>Clauds has a new app icon, and its menu bar icon now shows your usage. The star in the menu bar goes around the cloud as your 5-hour limit fills up.</p>
 <table>
   <tr><td><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/menubar-25.png" width="48" alt=""></td><td>A quarter of the limit is used</td></tr>
   <tr><td><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/menubar-75.png" width="48" alt=""></td><td>Three quarters are used</td></tr>

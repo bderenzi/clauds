@@ -228,6 +228,16 @@ A quit of Claude stops its running Code sessions. So the app looks at them first
 - While the app waits, the panel has the buttons **Switch Now** and **Cancel**. After 10 minutes, the app asks you
   again. It never quits Claude in the middle of work by itself.
 
+What you see in your sessions during **Save and Switch**:
+
+- A session that works hears the request at its next step. It saves its work log and ends its turn.
+- A session that is open but not ready, for example after a restart of Claude, gets a message from the plugin. You did
+  not write this message. The session saves its work log and is then ready.
+- If Claude planned to wake up later in a session, it is asked to cancel that for the switch, and to plan it again
+  after the switch.
+- After the switch, a session with open work gets one more message from the plugin, and continues. Work that you stopped
+  yourself waits for you, and so does a session that has nothing left to do.
+
 **Save and Switch** needs [the work log plugin](#the-work-log-plugin) and **Share Code sessions**. Chats in the
 Claude app are not Code sessions: the app does not see them, and a switch quits them.
 
@@ -319,17 +329,25 @@ The rules:
 in this repository. In each Code session, it asks Claude to write down the goal, the state, the decisions, and the
 next steps:
 
-- near a usage limit,
-- before an account switch,
-- before Claude shortens a long conversation.
+- **Near a usage limit.** The session saves its log and pauses, so that the limit does not cut off its work. It pauses at
+  your **Pause at** number, or at 98% of a weekly limit.
+- **Before an account switch.** See [Switch accounts](#switch-accounts-restart-mode).
+- **Before Claude shortens a long conversation.** Claude gets the log back after that, so it forgets less.
 
 After a switch, the session reads its log and continues. This saves tokens too, because Claude does not have to find
-out everything again.
+out everything again. The plugin asks, and does not force: tell Claude to work on, and it does.
 
 | You want it for | What to do |
 | --- | --- |
 | Yourself, with all accounts on this Mac | The gear menu, then **Work Log Plugin…**, then **Install for Me**. |
 | All members of an organization | The same window, then **For My Organization…**. You upload one file on claude.ai. You need the Owner role. |
+
+**Updates of the plugin.** A new version of Clauds can bring a new version of the plugin.
+
+- If you installed it for yourself, Clauds offers the update.
+- If it comes from your organization, an Owner uploads the new file in the same way. Claude updates the plugin of an
+  account only while you use that account. So the window can say that an account still has an older version.
+- Sessions that are open use the new version after you quit Claude and open it again.
 
 Without the plugin, the app can still switch, but it cannot ask your sessions to save. Then it never switches by
 itself while a Code session is open. It asks you first.
@@ -451,6 +469,10 @@ Quit and open that Claude copy. Claude reads the session list only at start.
 **The panel says that the app waits, and nothing happens.**
 A session still works, or a background command in it still runs. Open the session to see it. **Switch Now** in the
 panel does not wait. If work is not saved, it asks you first.
+
+**A session shows a message that I did not write.**
+It starts with "worklog-guard plugin". The plugin asks the session to save its work log before a switch, or to continue
+after it. The message approves nothing: what needed your yes before still needs it.
 
 **A session does not continue after a switch.**
 Open the session and write "continue". Its work log is saved, and Claude reads it.
