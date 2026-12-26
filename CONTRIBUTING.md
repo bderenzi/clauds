@@ -39,6 +39,7 @@ This app moves real Claude data folders. Be careful when you test.
   move files (do not copy), delete nothing, and stop when the owner record cannot be read.
 - Do not add code that reads tokens, cookies, or passwords.
 - Do not add network calls to new hosts. The app contacts `claude.ai`, and GitHub for updates.
+  It also runs Claude's own `claude` program, only for the plugin.
 - Do not add analytics or telemetry.
 - Follow the style of the code near your change. Write short comments that say why.
 - If you change the panel, make the pictures again: `./build.sh && .build/release/Clauds --render-demo docs/images`.

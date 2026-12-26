@@ -109,39 +109,74 @@ final class LiveUsage: NSObject {
     /// Reads the `limits` list of the answer:
     /// `{"kind": "session" | "weekly_all" | "weekly_scoped", "percent": 18, "resets_at": "...", "scope": {"model": {"display_name": "Fable"}}}`.
     /// Falls back to the older `five_hour` / `seven_day` fields.
-    static func parse(_ usage: [String: Any]) -> Usage? {
+    nonisolated static func parse(_ usage: [String: Any]) -> Usage? {
         var limits: [Usage.Limit] = []
-        for entry in usage["limits"] as? [[String: Any]] ?? [] {
-            guard let kind = entry["kind"] as? String,
-                  let percent = (entry["percent"] as? NSNumber)?.doubleValue else { continue }
+        var isComplete = true
+        /// Whole percent, or nil when there is no number. The bounds keep `Int` from a crash.
+        func percent(_ value: Any?) -> Int? {
+            guard let number = (value as? NSNumber)?.doubleValue, number.isFinite else { return nil }
+            return Int(min(max(number, 0), 1000).rounded())
+        }
+        /// A limit that the app does not know. It counts only when it is so full that the account
+        /// could be blocked. If not, each new kind on claude.ai would stop the auto-switch.
+        func unknownLimit(_ value: Any?) {
+            if let percent = percent(value), percent > AutoSwitch.weeklyEntry { isComplete = false }
+        }
+
+        let list = usage["limits"] as? [Any]
+        if list == nil, let other = usage["limits"], !(other is NSNull) { isComplete = false }
+        for item in list ?? [] {
+            guard let entry = item as? [String: Any] else {
+                isComplete = false
+                continue
+            }
             let resetsAt = (entry["resets_at"] as? String).flatMap(date)
             let model = ((entry["scope"] as? [String: Any])?["model"] as? [String: Any])?["display_name"] as? String
             let label: String, fullName: String
-            switch kind {
+            switch entry["kind"] as? String {
             case "session": (label, fullName) = ("5h", "5-hour limit")
             case "weekly_all": (label, fullName) = ("Week", "Weekly limit, all models")
             case "weekly_scoped":
-                guard let model else { continue }
+                guard let model else {
+                    isComplete = false
+                    continue
+                }
                 (label, fullName) = ("\(model) wk", "Weekly limit, \(model) only")
-            default: continue
+            default:
+                unknownLimit(entry["percent"])
+                continue
             }
-            guard !limits.contains(where: { $0.label == label }) else { continue }
-            limits.append(Usage.Limit(label: label, fullName: fullName, percent: Int(percent.rounded()), resetsAt: resetsAt))
+            guard let percent = percent(entry["percent"]) else {
+                isComplete = false
+                continue
+            }
+            let limit = Usage.Limit(label: label, fullName: fullName, percent: percent, resetsAt: resetsAt)
+            // Two limits with one name: the fuller one decides if the account can work.
+            if let same = limits.firstIndex(where: { $0.label == label }) {
+                if limit.currentPercent > limits[same].currentPercent { limits[same] = limit }
+            } else {
+                limits.append(limit)
+            }
         }
         if limits.isEmpty {
             func window(_ key: String, _ label: String, _ fullName: String) {
                 guard let entry = usage[key] as? [String: Any] else { return }
-                let percent = (entry["utilization"] as? NSNumber)?.doubleValue ?? 0
-                limits.append(Usage.Limit(label: label, fullName: fullName, percent: Int(percent.rounded()),
+                let known = percent(entry["utilization"])
+                if known == nil { isComplete = false }
+                limits.append(Usage.Limit(label: label, fullName: fullName, percent: known ?? 0,
                                           resetsAt: (entry["resets_at"] as? String).flatMap(date)))
             }
             window("five_hour", "5h", "5-hour limit")
             window("seven_day", "Week", "Weekly limit, all models")
+            // Such as "seven_day_opus".
+            for (key, value) in usage where key.hasPrefix("seven_day_") {
+                unknownLimit((value as? [String: Any])?["utilization"])
+            }
         }
         guard !limits.isEmpty else { return nil }
         let order = ["5h": 0, "Week": 1]
         limits.sort { (order[$0.label] ?? 2) < (order[$1.label] ?? 2) }
-        return Usage(limits: Array(limits.prefix(3)), sampledAt: Date(), isLive: true)
+        return Usage(limits: limits, sampledAt: Date(), isLive: true, isComplete: isComplete)
     }
 
     /// Build check only: reads the saved raw answers, so that the preview picture shows live numbers.
@@ -158,7 +193,7 @@ final class LiveUsage: NSObject {
         return result
     }
 
-    private static func date(_ text: String) -> Date? {
+    private nonisolated static func date(_ text: String) -> Date? {
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = withFraction.date(from: text) { return date }

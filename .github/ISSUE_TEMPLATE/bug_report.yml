@@ -31,15 +31,15 @@ body:
       label: Mode
       options:
         - Side by Side on
-        - Side by Side off, Share Code Sessions on
-        - Side by Side off, Share Code Sessions off
+        - Side by Side off, Share Code sessions on
+        - Side by Side off, Share Code sessions off
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Clauds version
-      description: See "…" > About Clauds.
+      description: See the gear menu > About Clauds.
     validations:
       required: true
   - type: input

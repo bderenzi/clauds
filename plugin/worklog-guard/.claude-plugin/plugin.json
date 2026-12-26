@@ -1,0 +1,9 @@
+{
+  "name": "worklog-guard",
+  "version": "1.7.1",
+  "description": "Keeps a work log for each session across compaction, restarts and account switches, and asks sessions to pause near a usage limit.",
+  "author": { "name": "Clauds", "url": "https://github.com/codeFi/clauds" },
+  "license": "MIT",
+  "repository": "https://github.com/codeFi/clauds",
+  "keywords": ["compaction", "context", "work-log", "hooks"]
+}

@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 /// A window with no title bar that can take the keyboard (for switches and menus).
@@ -18,25 +17,26 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private var statusItem: NSStatusItem?
     private var panel: KeyPanel?
-    private var watcher: AnyCancellable?
+    private var menuBarIcon: MenuBarIcon?
     private var clickMonitor: Any?
     /// Space between the menu bar and the panel.
     private let gap: CGFloat = 6
+    /// Least space between the panel and the edge of the screen.
+    private let edgeGap: CGFloat = 8
 
     func start() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = IconArt.menuBarImage
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // Picture, tooltip, VoiceOver text and movement of the icon.
+        menuBarIcon = MenuBarIcon(item: item, store: store)
         item.button?.target = self
         item.button?.action = #selector(toggle)
         statusItem = item
+        store.startSafeSwitch()
         // Check hook: `Clauds --show-panel` asks the running app to open its panel.
         DistributedNotificationCenter.default().addObserver(
             forName: PanelController.showRequest, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in if self?.panel == nil { self?.show() } }
-        }
-        watcher = store.$isSwitching.sink { [weak item] switching in
-            item?.button?.alphaValue = switching ? 0.5 : 1
         }
     }
 
@@ -46,7 +46,9 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func show() {
         guard let button = statusItem?.button, let anchor = button.window?.frame else { return }
-        let content = MenuContent(store: store)
+        // All of the panel stays on the screen: what does not fit below the menu bar scrolls.
+        let room = anchor.minY - gap - visibleFrame(below: anchor).minY - edgeGap
+        let content = MenuContent(store: store, maxHeight: room)
             .modifier(PanelChrome())
             .background(GeometryReader { proxy in
                 Color.clear
@@ -105,17 +107,24 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel = nil
         old?.delegate = nil
         old?.orderOut(nil)
+        // An offer of the plugin that was kept back comes now.
+        store.plugin.panelClosed()
+    }
+
+    /// The usable part of the screen that has the menu bar icon.
+    private func visibleFrame(below anchor: NSRect) -> NSRect {
+        NSScreen.screens.first { $0.frame.intersects(anchor) }?.visibleFrame
+            ?? NSScreen.main?.visibleFrame ?? .zero
     }
 
     /// Puts the panel below the menu bar icon, inside the screen.
     private func place(_ panel: NSPanel, size: CGSize, below anchor: NSRect) {
-        let screen = NSScreen.screens.first { $0.frame.intersects(anchor) }?.visibleFrame
-            ?? NSScreen.main?.visibleFrame ?? .zero
+        let screen = visibleFrame(below: anchor)
         // `size` includes the clear shadow margin on each side. Place the visible panel, not the window.
         let margin = PanelChrome.margin
         let visibleWidth = size.width - 2 * margin
         var x = anchor.midX - visibleWidth / 2
-        x = min(max(x, screen.minX + 8), screen.maxX - visibleWidth - 8)
+        x = min(max(x, screen.minX + edgeGap), screen.maxX - visibleWidth - edgeGap)
         let y = anchor.minY - gap - size.height + margin
         panel.setFrame(NSRect(x: x - margin, y: y, width: size.width, height: size.height), display: true)
     }
