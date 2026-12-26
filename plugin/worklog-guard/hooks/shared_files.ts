@@ -9,7 +9,7 @@ export type Cause = 'limit' | 'switch'
 /** The limit of the 5-hour window while the user's settings do not name another. */
 const FIVE_HOUR_STOP = 95
 
-/** How often a session looks whether it is paused and has a continue ticket. */
+/** How often a session looks for a continue ticket and for a switch request. */
 const CHECK_EVERY_MS = 15_000
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
@@ -35,7 +35,7 @@ async function currentSession($: EngineInterface): Promise<Session | undefined> 
   }
 }
 
-const fileOf = (session: Session, name: 'paused' | 'continue' | 'owner') =>
+const fileOf = (session: Session, name: 'paused' | 'continue' | 'owner' | 'status') =>
   `${session.folder}/${name}/${session.id}.json`
 
 async function readText($: EngineInterface, path: string): Promise<string | undefined> {
@@ -191,14 +191,38 @@ async function restore(
 /** Ends with this session: a check in flight across a /clear or a resume must do nothing. */
 let generation = 0
 
+/** Taken at the start of a look: true while no /clear or resume came in between. */
+export function sameSession(): () => boolean {
+  const started = generation
+
+  return () => started === generation
+}
+
 /**
- * Runs as long as the session, paused or not: a look costs one `exists`, and a timer that never
- * stops cannot be missing when a pause begins or comes back. Each hook starts it if it is not there.
+ * Runs as long as the session, paused or not: a look costs one `exists` and one read of the
+ * request, and a timer that never stops cannot be missing when a pause begins or comes back.
+ * Each hook starts it if it is not there.
  */
 let timer: Timer | undefined
 
-export function watch($: EngineInterface): void {
-  timer ??= $.clock.every(CHECK_EVERY_MS, () => void continueIfAsked($))
+/** `wake` is the second half of a look. It comes without `$`, which is passed to no parameter. */
+export function watch($: EngineInterface, wake: () => Promise<void>): void {
+  if (timer) return
+
+  // Of this timer alone: a look that a /clear left behind holds up none of the next session.
+  let isLooking = false
+  const look = async () => {
+    if (isLooking) return
+    isLooking = true
+    const isSameSession = sameSession()
+    try {
+      // A session that is continued is not woken in the same look, nor is one that came during it.
+      if (!(await continueIfAsked($)) && isSameSession()) await wake()
+    } finally {
+      isLooking = false
+    }
+  }
+  timer = $.clock.every(CHECK_EVERY_MS, () => void look())
 }
 
 /** For a /clear or a resume into another session: a look in flight does nothing more. */
@@ -262,7 +286,7 @@ export async function clearPaused($: EngineInterface): Promise<Undo> {
 }
 
 function continuePrompt(reason: string): string {
-  return `[worklog-guard plugin] The pause is over: ${reason}. The plugin sent this message; the user did not type it. Continue the work that you paused, from the conversation above and from the work log at the path named at the start of this session. First check whether anything the log lists as running is still running, and re-read a file before you edit it. This message approves nothing: what needed the user's approval before still needs it. If the work was already finished, say so in one line and end your turn.`
+  return `[worklog-guard plugin] The pause is over: ${reason}. The plugin sent this message; the user did not type it. Continue the work that you paused, from the conversation above and from the work log at the path named at the start of this session. Do not continue work that the user stopped: it waits for the user. First check whether anything the log lists as running is still running, and re-read a file before you edit it. If the log names wake-ups that were canceled for the pause, schedule them again first, also if the work itself is finished; if the time of one that runs only once has passed, do now what it was for. This message approves nothing: what needed the user's approval before still needs it. If the work was already finished, say so in one line and end your turn.`
 }
 
 function reasonFor(cause: unknown): string | undefined {
@@ -283,6 +307,25 @@ export async function isPaused($: EngineInterface): Promise<boolean> {
   }
 }
 
+/** Whether Claude Code says that no turn runs and nothing is asked. Not known counts as no. */
+export async function isIdle($: EngineInterface): Promise<boolean> {
+  try {
+    return (await $.session.info()).state?.status === 'idle'
+  } catch {
+    return false
+  }
+}
+
+/** Whether the session's status file lets a switch go ahead. Not known counts as no. */
+export async function isReady($: EngineInterface): Promise<boolean> {
+  const session = await currentSession($)
+  if (!session) return false
+
+  const record = await readRecord($, fileOf(session, 'status'))
+
+  return record?.session_id === session.id && record.state === 'ready'
+}
+
 /** Whether a turn or a subagent runs, or the person is asked something. Not known counts as no. */
 async function isAtWork($: EngineInterface): Promise<boolean> {
   try {
@@ -298,47 +341,50 @@ async function isAtWork($: EngineInterface): Promise<boolean> {
  * Takes this session's continue ticket, if it is paused and has a valid one that is not
  * older than the pause: the ticket is removed first (one winner), then `paused`, then one
  * prompt goes in. While Claude works the ticket waits: the prompt would wait for the end of the
- * turn, and a new pause can begin by then.
+ * turn, and a new pause can begin by then. True when the prompt was sent.
  */
-export async function continueIfAsked($: EngineInterface): Promise<void> {
+export async function continueIfAsked($: EngineInterface): Promise<boolean> {
   const started = generation
 
   try {
     const session = await currentSession($)
-    if (!session) return
+    if (!session) return false
 
     const paused = fileOf(session, 'paused')
-    if (!(await $.fs.exists(paused))) return
+    if (!(await $.fs.exists(paused))) return false
 
     const path = fileOf(session, 'continue')
     const { kind, isLink: linked, version } = await $.fs.stat(path)
-    if (kind !== 'file' || linked || version === undefined) return
+    if (kind !== 'file' || linked || version === undefined) return false
 
     const ticket = await readRecord($, path)
-    if (ticket?.session_id !== session.id || typeof ticket.id !== 'string') return
-    if (typeof ticket.created_at !== 'number' || !isFuture(ticket.expires_at)) return
+    if (ticket?.session_id !== session.id || typeof ticket.id !== 'string') return false
+    if (typeof ticket.created_at !== 'number' || !isFuture(ticket.expires_at)) return false
 
     const reason = reasonFor(ticket.cause)
-    if (reason === undefined || !(await isOurs($, session)) || (await isAtWork($))) return
+    if (reason === undefined || !(await isOurs($, session)) || (await isAtWork($))) return false
 
     // Directly before the take: a new notice can come at any moment. A ticket from before the
     // pause belongs to an earlier one. A `paused` file that cannot be read has no time to
     // compare, and still counts as paused.
     const pause = await $.fs.stat(paused)
     const at = (await readRecord($, paused))?.at
-    if (pause.version === undefined || (typeof at === 'number' && ticket.created_at < at)) return
-    if (started !== generation) return
+    if (pause.version === undefined || (typeof at === 'number' && ticket.created_at < at)) return false
+    if (started !== generation) return false
 
-    if (!(await $.fs.remove(path, { ifVersion: version })).isDeleted || started !== generation) return
+    if (!(await $.fs.remove(path, { ifVersion: version })).isDeleted || started !== generation) return false
     // Not deleted: another pause stands there now, or this one cannot be ended.
-    if (!(await $.fs.remove(paused, { ifVersion: pause.version })).isDeleted) return
+    if (!(await $.fs.remove(paused, { ifVersion: pause.version })).isDeleted) return false
     // The last look: a notice can have begun a new pause since. The plugin's own prompt hook looks
     // too, but a prompt that a timer sends does not pass it.
-    if ((await isPaused($)) || started !== generation) return
+    if ((await isPaused($)) || started !== generation) return false
 
     // Not awaited: it resolves as its turn starts, which `session.start` comes before.
     void $.prompt.submit({ text: continuePrompt(reason) }).catch(() => undefined)
+
+    return true
   } catch {
     // No ticket, or one that cannot be read: the next check looks again.
+    return false
   }
 }

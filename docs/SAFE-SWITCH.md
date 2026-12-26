@@ -27,7 +27,7 @@ read, that has a different `v`, or whose name does not match the id inside it.
 
 | File | Writer | Reader | Content |
 | --- | --- | --- | --- |
-| `status/<session id>.json` | plugin, Python hooks | Clauds | `session_id`, `state`, `updated_at`, `plugin` (version) |
+| `status/<session id>.json` | plugin, Python hooks | plugin, module; Clauds | `session_id`, `state`, `updated_at`, `plugin` (version) |
 | `paused/<session id>.json` | plugin, module | plugin, Clauds | `session_id`, `at`, `cause`: `limit` or `switch` |
 | `request.json` | Clauds | plugin, module | `id`, `created_at`, `expires_at` |
 | `continue/<session id>.json` | Clauds | plugin, module | `session_id`, `id`, `created_at`, `expires_at`, `cause`: `switched` or `reset` |
@@ -92,6 +92,24 @@ The module gives a pause notice once for each loop (the main conversation, or on
   desktop app hear a switch request (`CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`), because a switch does not stop
   a session in a terminal.
 
+A session that is idle has no tool call, so it would not hear a request, and only a turn can change its state. So
+every 15 seconds the module looks for a valid request too. If the main conversation has not heard it, Claude Code's
+own status is `idle`, and the state is not `ready` (a state that is missing or cannot be read is not `ready`), the
+module writes the `paused` file and submits the switch notice as a prompt. The `Stop` of that turn settles the state.
+A session is woken once for each request, and never for a limit. A `/clear` or a resume starts that count again. If
+Claude Code does not take the prompt, the module takes the `paused` file back and tries again at a later look. A
+session that is `ready`, `busy`, or `waiting` is not woken. A session can be idle and not `ready` after a restart of
+Claude, after a turn that failed, or while only a background command or a scheduled wake-up is open. Claude Code calls
+that `idle` too.
+
+The switch notice asks Claude to cancel the scheduled wake-ups of the session and to name them in the log: a session
+with a wake-up is not `ready`, and the log is what continues after the switch. The prompt that continues the session
+asks Claude to schedule them again first, also if the work is finished.
+
+Work that the user stopped must not start again because of a switch. The notice that wakes a session tells Claude to
+treat it as work that waits for an answer of the user, and the prompt that continues a session tells Claude not to
+continue it.
+
 If a switch request reaches a loop whose limit pause still stands, the notice is short and names only what is
 new. The `paused` file gets the cause `switch` but keeps its `at`, so a log that was written after the first notice
 counts. If a limit is reached while a pause for a switch stands, there is no second notice, and the limit does
@@ -107,11 +125,11 @@ starts a turn without a notice, the module removes it first: the user has moved 
 running turn reads, a slash command, and a message that a machine delivers do not end the pause. A message
 that comes too late for the running turn starts its own turn, so it does end the pause.
 
-A pause can also end with the turn. If nothing is left to do, or only an answer of the user is missing, the
-notice asks Claude to make the first line of the work log exactly `NOTHING TO CONTINUE`. When the turn ends
-with such a log and nothing runs, the `Stop` hook removes the `paused` file and sets `ready`. Then no ticket
-continues the session, and no work starts that nobody needs. A pause that a new notice wrote in the meantime
-stays, and a log with a time in the future ends no pause.
+A pause can also end with the turn. If nothing is left to do, or only an answer of the user is missing, and no
+wake-up is scheduled or must be scheduled again, the notice asks Claude to make the first line of the work log
+exactly `NOTHING TO CONTINUE`. When the turn ends with such a log and nothing runs, the `Stop` hook removes the
+`paused` file and sets `ready`. Then no ticket continues the session, and no work starts that nobody needs. A pause
+that a new notice wrote in the meantime stays, and a log with a time in the future ends no pause.
 
 ## Continue
 
@@ -123,8 +141,8 @@ Code says that the session is `busy` or `waiting`, the ticket stays where it is 
 
 The module removes the ticket first (one winner only), then the `paused` file that it looked at, and then
 submits one prompt that asks Claude to continue from the work log. If a new notice wrote that file again in
-the meantime, or if it cannot be removed, the pause stays and the prompt does not enter. A session that was
-not paused never starts by itself.
+the meantime, or if it cannot be removed, the pause stays and the prompt does not enter. A ticket never
+starts a session that was not paused. Only a request for a switch can wake one (see [Pause](#pause)).
 
 ## Two copies of the plugin in one session
 
@@ -305,9 +323,21 @@ ask again for the same version. The gear menu always has the item "Work Log Plug
 - In a terminal, `/resume` can move a program from a conversation with an open background command to a
   different, quiet conversation. That conversation can be `ready` while the command still runs. The state
   belongs to a conversation, not to a program. A switch does not quit terminal sessions, so nothing is lost.
-- After the user presses Stop, the state stays `working` until the next turn ends. Clauds then asks.
-- A turn that ends at a usage limit before the session was asked to pause leaves the state `failed`, and that
-  session does not continue by itself.
+- After the user presses Stop, the state stays `working` until the next turn ends. Claude Code can refuse prompts of
+  plugins after a Stop. Then the module cannot wake the session, and Clauds asks the user.
+- If the user cancels the switch, the wake-ups that Claude canceled for it stay canceled until the user answers in the
+  session, or until a later switch continues it. The notice asks Claude to schedule them again then, and the work log
+  names them. If the user answers while Clauds still waits, a wake-up that is scheduled again holds up the switch, and
+  Clauds asks the user after 10 minutes.
+- If the user sends a prompt in the same moment in which the module wakes the session, the notice can come after the
+  turn of that prompt. Clauds waits for it.
+- If a `/clear` or a resume into a different conversation comes between the submit of the notice and its turn, the
+  notice can arrive in the new conversation.
+- In a session that also has a copy of version 1.6.0 or 1.7.0, that copy refuses the prompt that wakes the session.
+  Clauds then asks the user after 10 minutes.
+- A turn that ends at a usage limit before the session was asked to pause leaves the state `failed`. A request for a
+  switch wakes that session, but the limit can stop this turn too. Then the state stays `failed`, and Clauds asks the
+  user.
 - Clauds keeps only in memory that paused sessions must continue after a reset. If Clauds is quit before that,
   they stay paused until the user answers in them.
 - After a switch by hand without Share Code sessions, the next account does not see the sessions of this one.

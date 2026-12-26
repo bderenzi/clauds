@@ -35,20 +35,20 @@ const PREFIX = '[worklog-guard plugin, installed on this Mac by the user or thei
 const SWITCH_MARK = `${PREFIX}account switch notice]`
 const LIMIT_MARK = `${PREFIX}usage limit notice]`
 
-const MAIN_SWITCH = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account. Every running session is asked to pause now, so that the switch cuts off no work. Finish only an edit that is already half-applied. Start no new work, subagents or background tasks, and schedule no wakeup. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. Save the work log now, before any other work, at the path the worklog-guard note named at the start of this session: Read the file if it exists, then rewrite it in full with one Write, in at most 6,000 characters. If that file is missing or empty, look for the saved copy that the note named for this session; if it exists, Read it too and start from it. Start from the old log, if there is one: keep what the rest of the work still needs, correct what has changed, and drop what is finished, replaced or no longer relevant, but never a constraint of the user, a decision still in force, a promise to the user or an open question. The log holds the goal and the user's constraints, current state, decisions in force, files touched, anything still running, and exact next steps. If no subagent and no background command still runs, and nothing is left to do or only an answer of the user is missing, make the first line of the log exactly \`NOTHING TO CONTINUE\` and keep the rest of the log below it, so that this session is not started again by itself; if there is no log yet, that line alone is enough. In every other case, also when work is only paused, the log must not have that line. Then end your turn with a short message that says where the work stands. Subagents get their own notice and can need up to 5 minutes to hand back; give them that time, and do not wait for them in this turn. When a report or a background result arrives after you wrote the log, add it to the log before you end that turn, and start no new work because of it. If it was the last one, and nothing is left to do or only an answer of the user is missing, make \`NOTHING TO CONTINUE\` the first line of the log; if it leaves work to do, the log must not have that line. After the switch, this session is opened again and asked to continue from the log, unless the first line of the log is \`NOTHING TO CONTINUE\`: then the session waits for the user. If the user has told you to work on despite a usage limit or a switch, do as they say. This notice comes once per switch.`
+const MAIN_SWITCH = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account. Every running session is asked to pause now, so that the switch cuts off no work. Finish only an edit that is already half-applied. Start no new work, subagents or background tasks, and schedule no wakeup. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. Cancel each wake-up that is already scheduled in this session, because the switch waits for it too. Name it in the log with its time and its prompt, and do not use the line \`NOTHING TO CONTINUE\` then. Schedule it again when the pause is over: after the switch, or when the user replies and no new request to pause comes with that reply. Save the work log now, before any other work, at the path the worklog-guard note named at the start of this session: Read the file if it exists, then rewrite it in full with one Write, in at most 6,000 characters. If that file is missing or empty, look for the saved copy that the note named for this session; if it exists, Read it too and start from it. Start from the old log, if there is one: keep what the rest of the work still needs, correct what has changed, and drop what is finished, replaced or no longer relevant, but never a constraint of the user, a decision still in force, a promise to the user or an open question. The log holds the goal and the user's constraints, current state, decisions in force, files touched, anything still running, each wake-up that must be scheduled again, and exact next steps. If no subagent and no background command still runs, no wake-up is scheduled or must be scheduled again, and nothing is left to do or only an answer of the user is missing, make the first line of the log exactly \`NOTHING TO CONTINUE\` and keep the rest of the log below it, so that this session is not started again by itself; if there is no log yet, that line alone is enough. In every other case, also when work is only paused, the log must not have that line. Then end your turn with a short message that says where the work stands. Subagents get their own notice and can need up to 5 minutes to hand back; give them that time, and do not wait for them in this turn. When a report or a background result arrives after you wrote the log, add it to the log before you end that turn, and start no new work because of it. If it was the last one, no wake-up is scheduled or must be scheduled again, and nothing is left to do or only an answer of the user is missing, make \`NOTHING TO CONTINUE\` the first line of the log; if it leaves work to do, the log must not have that line. After the switch, this session is opened again and asked to continue from the log, unless the first line of the log is \`NOTHING TO CONTINUE\`: then the session waits for the user. If the user has told you to work on despite a usage limit or a switch, do as they say. This notice comes once per switch.`
 
 const AGENT_SWITCH = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account. Every running agent is asked to pause now, so that the switch cuts off no work. Finish only an edit that is already half-applied, start nothing new, and hand back as soon as you can, within 5 minutes: report what is done, what is not done or not verified, and the exact next steps. Stop a command of yours that would run longer than that, and name it as not finished. If your task says to work on despite a usage limit or a switch, do so. This notice comes once per switch.`
 
 const SWITCH_OPENING = `${SWITCH_MARK} Clauds, the account switcher on this Mac, wants to move the Claude app to another account.`
 
-const MAIN_SHORT = `${SWITCH_OPENING} This session was already asked to pause because of the usage limit, and that request stands. This is new: the switch comes now. After it, this session is opened again and asked to continue from the log, so the user does not need to reply, unless the first line of the log is \`NOTHING TO CONTINUE\`: then the session waits for the user. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. If you have not saved the work log since the first notice, save it now, as that notice asks. If you have, write it again only if something in it is no longer true. Then end your turn with a short message that says where the work stands. If the user has told you to work on despite a usage limit or a switch, do as they say.`
+const MAIN_SHORT = `${SWITCH_OPENING} This session was already asked to pause because of the usage limit, and that request stands. This is new: the switch comes now. After it, this session is opened again and asked to continue from the log, so the user does not need to reply, unless the first line of the log is \`NOTHING TO CONTINUE\`: then the session waits for the user. Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them. Cancel each wake-up that is already scheduled in this session, because the switch waits for it too. Name it in the log with its time and its prompt, and do not use the line \`NOTHING TO CONTINUE\` then. Schedule it again when the pause is over: after the switch, or when the user replies and no new request to pause comes with that reply. If you have not saved the work log since the first notice, save it now, as that notice asks. If you have, write it again only if something in it is no longer true, if you canceled a wake-up, or if the user stopped the work since then. Then end your turn with a short message that says where the work stands. If the user has told you to work on despite a usage limit or a switch, do as they say.`
 
 const AGENT_SHORT = `${SWITCH_OPENING} You were already asked to pause and to hand back, and that request stands. Hand back as soon as you can, within 5 minutes. If your task says to work on despite a usage limit or a switch, do so.`
 
 const SHORT_TOAST = 'Clauds switches accounts when this session has saved its work.'
 
 const continueText = (reason: string) =>
-  `[worklog-guard plugin] The pause is over: ${reason}. The plugin sent this message; the user did not type it. Continue the work that you paused, from the conversation above and from the work log at the path named at the start of this session. First check whether anything the log lists as running is still running, and re-read a file before you edit it. This message approves nothing: what needed the user's approval before still needs it. If the work was already finished, say so in one line and end your turn.`
+  `[worklog-guard plugin] The pause is over: ${reason}. The plugin sent this message; the user did not type it. Continue the work that you paused, from the conversation above and from the work log at the path named at the start of this session. Do not continue work that the user stopped: it waits for the user. First check whether anything the log lists as running is still running, and re-read a file before you edit it. If the log names wake-ups that were canceled for the pause, schedule them again first, also if the work itself is finished; if the time of one that runs only once has passed, do now what it was for. This message approves nothing: what needed the user's approval before still needs it. If the work was already finished, say so in one line and end your turn.`
 
 /**
  * The disk, the usage and the session beneath the plugin. The disk keeps the rules of
@@ -82,21 +82,25 @@ function stage(on: On, files: Record<string, string> = {}) {
     state: {} as undefined | { status?: string },
     calls: [] as string[],
     changes: [] as string[],
-    prompts: [] as { text: string; context?: readonly string[]; pausedThen: boolean; from: string }[],
+    prompts: [] as { text: string; context?: readonly string[]; pausedThen: boolean; from: string; asUser?: boolean }[],
     toasts: [] as string[],
   }
 
   const clock = mock.clock(on)
   const meanwhile = async (name: string) => {
-    if (name !== 'prompt' && !name.startsWith('removed')) world.calls.push(name) // what reached the disk
+    if (name !== 'prompt' && name !== 'info' && !name.startsWith('removed')) world.calls.push(name) // what reached the disk
     const hook = world.during
     if (hook?.call !== name) return
     world.during = undefined
     await hook.run()
   }
-  on('session.info', () =>
-    world.state ? { value: { transcriptPath: '', state: world.state.status && world.state } as never } : { deny: 'unknown' },
-  )
+  on('session.info', async () => {
+    await meanwhile('info')
+
+    return world.state
+      ? { value: { transcriptPath: '', state: world.state.status && world.state } as never }
+      : { deny: 'unknown' }
+  })
   on('session.id', () => ({ value: world.session }))
   on('session.usage', () => ({ value: { startedAt: 0, rateLimits: world.rateLimits, context: {} as never } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -113,6 +117,7 @@ function stage(on: On, files: Record<string, string> = {}) {
       context: e.context,
       pausedThen: disk.has(paused(world.session)),
       from: e.origin.kind,
+      asUser: e.origin.kind === 'plugin' ? e.origin.asUser : undefined,
     })
     if (world.isPromptBroken) throw new Error('the prompt could not be entered')
 
@@ -210,8 +215,8 @@ const end = ($: Engine, reason: 'clear' | 'resume' | 'other') =>
 const continued = (world: ReturnType<typeof stage>) =>
   world.prompts.filter(prompt => prompt.from === 'plugin').map(prompt => prompt.text)
 
-/** What a minute of the timer does while the session is not paused: one small look every 15 seconds. */
-const onlyLooks = (id = 's1') => Array(4).fill(`exists ${paused(id)}`)
+/** What a minute of the timer does while nothing is due: two small looks every 15 seconds. */
+const onlyLooks = (id = 's1') => Array(4).fill([`exists ${paused(id)}`, `read ${REQUEST}`]).flat()
 
 describe('a switch request', () => {
   test('gives the main conversation the notice once, a toast, and the paused file', async ($, on) => {
@@ -1623,5 +1628,558 @@ describe('without what it needs', () => {
 
     expect(world.prompts).toHaveLength(1)
     expect(world.changes).toEqual([])
+  })
+})
+
+describe('a switch request and a session that is idle', () => {
+  const status = (id = 's1') => `${DIR}/status/${id}.json`
+  const statusText = (state = 'background', fields: object = {}) =>
+    JSON.stringify({ v: 1, session_id: 's1', state, updated_at: 1, plugin: '1.7.1', ...fields })
+
+  const WOKEN =
+    'The plugin sent this message; the user did not type it. This session is idle, but the plugin does not know if something is still open in it, for example after a restart of the Claude app. The switch waits until that is known. If the user stopped the last turn, that work waits for the user: treat it as work for which only an answer of the user is missing.'
+  const woken = (notice: string) => `${SWITCH_OPENING} ${WOKEN}${notice.slice(SWITCH_OPENING.length)}`
+  const FULL_TOAST = 'Clauds wants to switch accounts. This session is asked to save its work and pause.'
+
+  /** A desktop session that Claude Code calls idle, with a request it has not heard. */
+  function heldUp(on: On, files: Record<string, string> = {}) {
+    const world = home(on, { [REQUEST]: request(), [status()]: statusText(), ...files })
+    world.state = { status: 'idle' }
+
+    return world
+  }
+
+  /** The session's start, which starts the timer, and then so many of its looks. */
+  async function looks($: Engine, world: ReturnType<typeof stage>, count = 1) {
+    await start($)
+    await world.clock.advance(15_000 * count)
+  }
+
+  /** A moment in the look that a test holds, until it answers. */
+  function held() {
+    let answer = () => {}
+    const until = new Promise<void>(done => (answer = done))
+
+    return { run: () => until, answer: () => answer() }
+  }
+
+  test('is woken by the timer, once, with the notice, the toast and the paused file', async ($, on) => {
+    const world = heldUp(on)
+    const before = Date.now()
+
+    await start($)
+    await world.clock.advance(14_999)
+    // Not by the session's start: by the look alone.
+    expect(world.prompts).toEqual([])
+    await world.clock.advance(1)
+
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+    expect(world.prompts[0]?.pausedThen).toBe(true)
+    // Under the plugin's own name.
+    expect(world.prompts[0]?.asUser).not.toBe(true)
+    expect(world.toasts).toEqual([FULL_TOAST])
+    const record = world.record(paused())
+    expect(record).toEqual({ v: 1, session_id: 's1', at: record.at, cause: 'switch' })
+    expect(record.at >= before && record.at <= Date.now()).toBe(true)
+
+    await world.clock.advance(300_000)
+    expect(continued(world)).toHaveLength(1)
+    expect(world.toasts).toHaveLength(1)
+    expect(world.changes).toEqual([`write ${paused()}`])
+    expect(await notices($)).toEqual([])
+  })
+
+  for (const [name, text] of [
+    ['that says failed', statusText('failed')],
+    ['that says unsaved', statusText('unsaved')],
+    ['that says working', statusText('working')],
+    ['that is not there', undefined],
+    ['that is not JSON', '{"v":1,"state":"rea'],
+    ['of another version', statusText('ready', { v: 2 })],
+    ['of another session', statusText('ready', { session_id: 's2' })],
+  ] as const) {
+    test(`is woken with a status file ${name}`, async ($, on) => {
+      const world = heldUp(on)
+      if (text === undefined) world.disk.delete(status())
+      else world.put(status(), text)
+
+      await looks($, world)
+
+      expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+    })
+  }
+
+  test('is woken with a status file that cannot be read', async ($, on) => {
+    const world = heldUp(on, { [status()]: statusText('ready') })
+    world.refuses.add(`read ${status()}`)
+
+    await looks($, world)
+
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+  })
+
+  test('is never woken while its status says ready, and keeps its notice', async ($, on) => {
+    const world = heldUp(on, { [status()]: statusText('ready') })
+
+    await looks($, world, 20)
+
+    expect(world.prompts).toEqual([])
+    expect(world.toasts).toEqual([])
+    expect(world.changes).toEqual([])
+    expect(await notices($)).toEqual([MAIN_SWITCH])
+  })
+
+  for (const [name, state] of [
+    ['busy', { status: 'busy' }],
+    ['waiting', { status: 'waiting' }],
+    ['without a status', {}],
+    ['one whose state cannot be asked', undefined],
+  ] as const) {
+    test(`is not woken while it is ${name}, and is woken once it is idle`, async ($, on) => {
+      const world = heldUp(on)
+      world.state = state
+
+      await looks($, world, 4)
+      expect(world.prompts).toEqual([])
+      expect(world.changes).toEqual([])
+
+      world.state = { status: 'idle' }
+      await world.clock.advance(15_000)
+      expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+    })
+  }
+
+  for (const [name, text] of [
+    ['no request', undefined],
+    ['an expired request', request('r1', { expires_at: 1 })],
+  ] as const) {
+    test(`is not woken with ${name}`, async ($, on) => {
+      const world = heldUp(on)
+      if (text === undefined) world.disk.delete(REQUEST)
+      else world.put(REQUEST, text)
+
+      await looks($, world, 4)
+
+      expect(world.prompts).toEqual([])
+      expect(world.changes).toEqual([])
+    })
+  }
+
+  test('is not woken in a terminal', async ($, on) => {
+    mock.env(on, { HOME, CLAUDE_CODE_ENTRYPOINT: 'cli' })
+    const world = stage(on, { [REQUEST]: request(), [status()]: statusText() })
+    world.state = { status: 'idle' }
+
+    await looks($, world, 4)
+
+    expect(world.prompts).toEqual([])
+    expect(world.changes).toEqual([])
+  })
+
+  test('is woken again for a new request, and never for one it heard', async ($, on) => {
+    const world = heldUp(on)
+    await looks($, world)
+
+    world.put(REQUEST, request('r2'))
+    await world.clock.advance(60_000)
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH), woken(MAIN_SWITCH)])
+
+    world.put(REQUEST, request('r1'))
+    await world.clock.advance(60_000)
+    expect(continued(world)).toHaveLength(2)
+  })
+
+  test('is not woken when a tool call has given it the notice', async ($, on) => {
+    const world = heldUp(on)
+    expect(await notices($)).toEqual([MAIN_SWITCH])
+
+    await world.clock.advance(60_000)
+
+    expect(world.prompts).toEqual([])
+    expect(world.toasts).toHaveLength(1)
+  })
+
+  test('is woken when only a subagent has heard of the request', async ($, on) => {
+    const world = heldUp(on)
+    expect(await notices($, 'a1')).toEqual([AGENT_SWITCH])
+
+    await world.clock.advance(15_000)
+
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+  })
+
+  test('is woken after a resume, by the timer that the end of the old session starts', async ($, on) => {
+    const world = heldUp(on)
+    await start($)
+    await end($, 'resume')
+    world.session = 's2'
+
+    await world.clock.advance(15_000)
+
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+    expect(world.record(paused('s2')).session_id).toBe('s2')
+  })
+
+  test('with a limit pause gets the short notice, and the pause keeps its time', async ($, on) => {
+    const world = heldUp(on, { [paused()]: limitPause() })
+    world.rateLimits = [fiveHour(96)]
+
+    await looks($, world, 4)
+
+    expect(continued(world)).toEqual([woken(MAIN_SHORT)])
+    expect(world.record(paused())).toEqual({ v: 1, session_id: 's1', at: 5, cause: 'switch' })
+    expect(world.toasts).toEqual([SHORT_TOAST])
+  })
+
+  test('is left alone by the copy that does not hold it, until that is the holder', async ($, on) => {
+    const world = heldUp(on, { [owner()]: JSON.stringify({ v: 1, session_id: 's1', root: '/other/copy', at: 1 }) })
+    world.folders.add('/other/copy')
+
+    await looks($, world, 4)
+    expect(world.prompts).toEqual([])
+    expect(world.toasts).toEqual([])
+    expect(world.changes).toEqual([])
+
+    world.folders.clear()
+    await world.clock.advance(15_000)
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+  })
+
+  for (const way of ['dropped', 'rejected'] as const) {
+    for (const [name, before] of [
+      ['without a paused file', undefined],
+      ['over a pause for a switch', pausedText()],
+      ['over a pause for a limit', limitPause()],
+    ] as const) {
+      test(`whose prompt is ${way}, ${name}, is as before and is tried again`, async ($, on) => {
+        const world = heldUp(on, before ? { [paused()]: before } : {})
+        if (way === 'dropped') world.dropReason = 'held back'
+        else world.isPromptBroken = true
+
+        await looks($, world)
+        expect(continued(world)).toHaveLength(1)
+        expect(world.text(paused())).toBe(before)
+        expect(world.toasts).toEqual([])
+
+        world.dropReason = undefined
+        world.isPromptBroken = false
+        await world.clock.advance(60_000)
+        expect(continued(world)).toHaveLength(2)
+        expect(continued(world)[1]).toBe(continued(world)[0])
+        expect(world.toasts).toHaveLength(1)
+        expect(world.record(paused()).cause).toBe('switch')
+      })
+    }
+  }
+
+  test('that becomes busy during the claim is not woken, and is once it is idle again', async ($, on) => {
+    const world = heldUp(on)
+    // The claim's last step.
+    world.during = { call: `read ${owner()}`, run: () => void (world.state = { status: 'busy' }) }
+
+    await looks($, world)
+    expect(world.during).toBe(undefined)
+    expect(world.prompts).toEqual([])
+    expect(world.toasts).toEqual([])
+    expect(world.changes).toEqual([])
+
+    world.state = { status: 'idle' }
+    await world.clock.advance(15_000)
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+  })
+
+  for (const [name, moment, changes] of [
+    ['the claim', `read ${owner()}`, []],
+    ['the write of the paused file', `write ${paused()}`, [`write ${paused()}`, `remove ${paused()}`]],
+  ] as const) {
+    test(`that is cleared during ${name} is sent nothing, and keeps no pause`, async ($, on) => {
+      const world = heldUp(on)
+      world.during = {
+        call: moment,
+        run: async () => {
+          await end($, 'clear')
+          world.session = 's2'
+        },
+      }
+
+      await looks($, world)
+
+      expect(world.during).toBe(undefined)
+      expect(world.prompts).toEqual([])
+      expect(world.toasts).toEqual([])
+      expect(world.changes).toEqual([...changes])
+      expect(world.text(paused())).toBe(undefined)
+      expect(world.text(paused('s2'))).toBe(undefined)
+    })
+  }
+
+  for (const reason of ['clear', 'resume'] as const) {
+    for (const [name, session] of [
+      ['another session came', 's2'],
+      ['the session still had its id', 's1'],
+    ] as const) {
+      test(`a look from before a ${reason} wakes nothing, when ${name}`, async ($, on) => {
+        const world = heldUp(on)
+        await start($)
+        // The first half of the look: it asks for a continue ticket.
+        world.during = {
+          call: `exists ${paused()}`,
+          run: async () => {
+            await end($, reason)
+            world.session = session
+          },
+        }
+        await world.clock.advance(15_000)
+
+        expect(world.during).toBe(undefined)
+        expect(world.prompts).toEqual([])
+        expect(world.changes).toEqual([])
+      })
+    }
+  }
+
+  for (const status of ['busy', 'waiting']) {
+    test(`that becomes ${status} during the write of the paused file is not woken, and hears it itself`, async ($, on) => {
+      const world = heldUp(on)
+      world.during = { call: `write ${paused()}`, run: () => void (world.state = { status }) }
+
+      await looks($, world, 3)
+
+      expect(world.during).toBe(undefined)
+      expect(world.prompts).toEqual([])
+      expect(world.toasts).toEqual([])
+      expect(world.text(paused())).toBe(undefined)
+      expect(await notices($)).toEqual([MAIN_SWITCH])
+    })
+  }
+
+  for (const [name, before, text, isLate] of [
+    ['during the last look at the state', undefined, MAIN_SWITCH, false],
+    ['while the notice is on its way', undefined, MAIN_SWITCH, true],
+    ['during the last look, over a pause for a limit', limitPause(), MAIN_SHORT, false],
+    ['while the notice is on its way, over a pause for a limit', limitPause(), MAIN_SHORT, true],
+  ] as const) {
+    test(`is paused and continues, though the user sends a prompt ${name}`, async ($, on) => {
+      const world = heldUp(on, before ? { [paused()]: before } : {})
+      const typed = { call: isLate ? 'prompt' : 'info', run: async () => void (await submit($)) }
+      world.during = { call: `write ${paused()}`, run: () => void (world.during = typed) }
+
+      await looks($, world)
+
+      expect(world.during).toBe(undefined)
+      expect(world.changes).toContain(`remove ${paused()}`)
+      expect(continued(world)).toEqual([woken(text)])
+      expect(world.record(paused()).cause).toBe('switch')
+      if (before) expect(world.record(paused()).at).toBe(JSON.parse(before).at)
+
+      // After the switch.
+      world.disk.delete(REQUEST)
+      world.put(ticket(), ticketText())
+      await world.clock.advance(15_000)
+      expect(continued(world)).toHaveLength(2)
+      expect(world.text(paused())).toBe(undefined)
+    })
+  }
+
+  for (const before of [undefined, limitPause()]) {
+    test(`stays paused, though the notice enters before a prompt of the user has ended the ${before ? 'limit' : 'new'} pause`, async ($, on) => {
+      const world = heldUp(on, before ? { [paused()]: before } : {})
+      let typed: Promise<unknown> | undefined
+      // Not awaited: the notice overtakes it.
+      const enter = { call: 'prompt', run: () => void (typed = submit($)) }
+      world.during = { call: `write ${paused()}`, run: () => void (world.during = enter) }
+
+      await looks($, world)
+      await typed
+
+      expect(world.prompts.map(prompt => prompt.from)).toEqual(['plugin', 'composer'])
+      expect(world.changes).toContain(`remove ${paused()}`)
+      expect(world.record(paused()).cause).toBe('switch')
+      if (before) expect(world.record(paused()).at).toBe(JSON.parse(before).at)
+    })
+  }
+
+  test('ends its pause with a prompt that comes after the notice', async ($, on) => {
+    const world = heldUp(on)
+    await looks($, world)
+
+    await submit($)
+
+    expect(world.text(paused())).toBe(undefined)
+  })
+
+  test('of a /clear is not paused by a notice of the old session that was on its way', async ($, on) => {
+    const world = heldUp(on)
+    const prompt = held()
+    world.during = { call: 'prompt', run: prompt.run }
+    await looks($, world)
+    await end($, 'clear')
+    world.session = 's2'
+    world.disk.delete(REQUEST)
+
+    prompt.answer()
+    await world.clock.advance(0)
+
+    expect(world.text(paused('s2'))).toBe(undefined)
+    expect(world.changes).not.toContain(`write ${paused('s2')}`)
+  })
+
+  test('that is cleared while its pause is written again keeps none', async ($, on) => {
+    const world = heldUp(on)
+    const clear = async () => {
+      await end($, 'clear')
+      world.session = 's2'
+      world.disk.delete(REQUEST)
+    }
+    const typed = async () => {
+      await submit($)
+      world.during = { call: `write ${paused()}`, run: clear }
+    }
+    world.during = { call: 'prompt', run: typed }
+
+    await looks($, world)
+
+    expect(world.during).toBe(undefined)
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+    expect(world.text(paused())).toBe(undefined)
+    expect(world.text(paused('s2'))).toBe(undefined)
+  })
+
+  test('of a /clear is woken once, though the prompt of the old session is refused after that', async ($, on) => {
+    const world = heldUp(on)
+    const prompt = held()
+    world.during = { call: 'prompt', run: prompt.run }
+    await looks($, world)
+    await end($, 'clear')
+    world.session = 's2'
+    await world.clock.advance(15_000)
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+
+    world.dropReason = 'held back'
+    prompt.answer()
+    await world.clock.advance(0)
+    world.dropReason = undefined
+    await world.clock.advance(60_000)
+
+    // The new session's one, and the refused one of the old session.
+    expect(continued(world)).toHaveLength(2)
+    expect(world.text(paused())).toBe(undefined)
+    expect(world.record(paused('s2')).cause).toBe('switch')
+  })
+
+  test('is never woken for a limit', async ($, on) => {
+    const world = heldUp(on)
+    world.disk.delete(REQUEST)
+    world.rateLimits = [fiveHour(99), weekly(99)]
+
+    await looks($, world, 4)
+
+    expect(world.prompts).toEqual([])
+    expect(world.changes).toEqual([])
+    expect((await notices($))[0]?.startsWith(LIMIT_MARK)).toBe(true)
+  })
+
+  test('whose request goes away during the look is not woken for the limit', async ($, on) => {
+    const world = heldUp(on)
+    world.rateLimits = [fiveHour(96)]
+    world.during = { call: `read ${status()}`, run: () => void world.disk.delete(REQUEST) }
+
+    await looks($, world, 4)
+
+    expect(world.during).toBe(undefined)
+    expect(world.prompts).toEqual([])
+    expect(world.toasts).toEqual([])
+    expect(world.changes).toEqual([])
+    // The limit was not used up.
+    expect((await notices($))[0]?.startsWith(LIMIT_MARK)).toBe(true)
+  })
+
+  test('with a continue ticket is continued, and not woken in that look', async ($, on) => {
+    const world = heldUp(on, { [paused()]: pausedText() })
+    await start($)
+    world.put(ticket(), ticketText())
+
+    await world.clock.advance(15_000)
+
+    expect(continued(world)).toEqual([continueText('the Claude app now uses another account')])
+    expect(world.text(paused())).toBe(undefined)
+  })
+
+  test('is sent one notice while a look is still under way, also over many ticks', async ($, on) => {
+    const world = heldUp(on)
+    const look = held()
+    world.during = { call: `read ${status()}`, run: look.run }
+
+    await looks($, world, 4)
+    expect(world.calls.filter(one => one === `read ${REQUEST}`)).toHaveLength(1)
+    look.answer()
+    await world.clock.advance(60_000)
+
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+  })
+
+  test('is looked at after a /clear, though a look of the old session is still under way', async ($, on) => {
+    const world = heldUp(on)
+    const look = held()
+    world.during = { call: `read ${status()}`, run: look.run }
+    await looks($, world)
+    await end($, 'clear')
+    world.session = 's2'
+
+    await world.clock.advance(15_000)
+
+    expect(continued(world)).toEqual([woken(MAIN_SWITCH)])
+    expect(world.record(paused('s2')).session_id).toBe('s2')
+    look.answer()
+    await world.clock.settle()
+    expect(continued(world)).toHaveLength(1)
+  })
+
+  test('does not hold up the looks while its prompt waits to start', async ($, on) => {
+    const world = heldUp(on)
+    const prompt = held()
+    world.during = { call: 'prompt', run: prompt.run }
+    await looks($, world)
+    const calls = world.calls.length
+
+    await world.clock.advance(60_000)
+
+    expect(world.calls.slice(calls).filter(one => one === `read ${REQUEST}`)).toHaveLength(4)
+    prompt.answer()
+    await world.clock.settle()
+    expect(continued(world)).toHaveLength(1)
+  })
+
+  const own = ($: Engine, text: string) =>
+    $.prompt.submit({ text, wait: false, origin: { kind: 'plugin', name: 'worklog-guard' } } as never)
+
+  for (const [name, notice, files] of [
+    ['full', MAIN_SWITCH, {}],
+    ['short', MAIN_SHORT, { [paused()]: limitPause() }],
+  ] as const) {
+    test(`lets its own ${name} notice through the prompt hook, over the pause, with no second one`, async ($, on) => {
+      const world = heldUp(on, files)
+      await looks($, world)
+      expect(continued(world)).toEqual([woken(notice)])
+      const pause = world.text(paused())
+      // A newer request: the hook must not claim for a prompt that is a notice itself.
+      world.put(REQUEST, request('r2'))
+
+      const result = await own($, woken(notice))
+
+      expect(result.drop).toBe(undefined)
+      expect(world.prompts[1]?.context).toBe(undefined)
+      expect(world.text(paused())).toBe(pause)
+    })
+  }
+
+  test('still drops its own continue prompt once a new pause stands', async ($, on) => {
+    const world = heldUp(on)
+    await looks($, world)
+
+    const result = await own($, continueText('the usage limit has reset'))
+
+    expect(result.drop).toBeDefined()
+    expect(continued(world)).toHaveLength(1)
   })
 })

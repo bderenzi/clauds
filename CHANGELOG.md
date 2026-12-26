@@ -14,7 +14,7 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Safe switch.** Before a switch quits Claude, Clauds looks at the open Code sessions. It can ask them to save a
   work log and to pause, waits until all are ready, and continues them after the switch.
 - **The next account.** The panel names the best account to go to, or the one that is back first.
-- **Work log plugin.** Clauds comes with the Claude Code plugin worklog-guard 1.7.0 and offers to install it, for you or
+- **Work log plugin.** Clauds comes with the Claude Code plugin worklog-guard 1.7.1 and offers to install it, for you or
   for an organization. Without a yes it installs nothing.
 - **Pause at.** You set at which part of the 5-hour limit sessions pause and Clauds acts: 70% to 98%.
 - The panel shows on which day the week of each account starts again.
