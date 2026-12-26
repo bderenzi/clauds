@@ -6,12 +6,16 @@ One script, seven hook events:
                                      later warning is recognised as genuine rather than
                                      as injected text; after compaction also inject the
                                      work log back into context and re-arm every checkpoint.
+                                     The whole output stays below the size above which Claude
+                                     Code shows only the first 2 KB of it; of a longer log only
+                                     the start is given, with the request to read the file.
   PostToolUse / UserPromptSubmit  -> when context passes a checkpoint, tell Claude to
                                      rewrite its work log. Each checkpoint fires at most
                                      once per compaction cycle; a warning caused only by
                                      an overestimated tool result is re-armed (max 3 times).
   PreCompact (matcher "auto")     -> backstop: postpone an auto-compaction (exit 2) once per
-                                     cycle when a warning was delivered but the log was not
+                                     cycle (twice if the warning asked for a Read of the old
+                                     log before the Write) when a warning was delivered but the log was not
                                      written since, the estimate has reached the computed
                                      checkpoint and at least 150000 tokens of headroom remain
                                      below the 1M window. Disabled by WORKLOG_WARN_TOKENS.
@@ -98,9 +102,10 @@ MARGIN_PERCENT = 15
 CONTEXT_WINDOW = 1_000_000
 READ_BLOCK_BYTES = 1_000_000
 MAX_SCAN_BYTES = 64_000_000
-MAX_INJECT_CHARS = 24_000
+MAX_CONTEXT_CHARS = 9_800  # Claude Code shows only the first 2 KB of a hook context above 10,000
+MAX_LOG_CHARS = 6_000  # what Claude is asked for: it fits below that, next to the standing note
 BLOCK_HEADROOM = 150_000
-MAX_BLOCKS_PER_CYCLE = 1
+MAX_BLOCKS_PER_CYCLE = 1  # one more call for Claude each; a second one if it must Read first
 MAX_REARMS_PER_CYCLE = 3
 REARM_HYSTERESIS = 20_000
 DOCUMENT_CHARS_PER_TOKEN = 40
@@ -135,9 +140,15 @@ COMPACTION_INTRO = (
     "rewriting this log (replace, not append) when asked.")
 STOP_BLOCK = (
     "[worklog-guard plugin] This session was asked to pause, and its work log was not "
-    "written since then. Before you end the turn, rewrite the work log at {log} in full with "
-    "one Write call: the goal and the user's constraints, current state, decisions in force, "
-    "files touched, anything still running, and exact next steps. If the work is finished, "
+    "written since then. Before you end the turn, save the work log at {log}: Read the file if "
+    "it exists, then rewrite it in full with one Write, in at most {size} characters. "
+    "{saved}Start from the old log, if there is one: keep what the rest of the work still "
+    "needs, correct what has changed, "
+    "and drop what is finished, replaced or no longer relevant, but never a constraint of the "
+    "user, a decision still in force, a promise to the user or an open question. The log holds "
+    "the goal and the user's "
+    "constraints, current state, decisions in force, files touched, anything still running, "
+    "and exact next steps. If the work is finished, "
     "one line that says so is enough. Then end your turn.")
 RESUME_INTRO = (
     "[worklog-guard plugin] This session was resumed, perhaps after a usage limit, a restart "
@@ -944,7 +955,11 @@ def stop(data):
               and first_block(directory, session_id, at)):
             forget_quiet(session_id)
             set_status(data, "working")  # the turn goes on
-            print(STOP_BLOCK.format(log=log), file=sys.stderr)
+            source = last_log(data, directory, log)
+            saved = "" if source in (None, log) else (
+                f"The plugin's saved copy at {source} is the last log, because that file is "
+                "missing, empty or older: Read the copy too and start from it. ")
+            print(STOP_BLOCK.format(log=log, size=f"{MAX_LOG_CHARS:,}", saved=saved), file=sys.stderr)
             return 2
     note_quiet(session_id)
     set_status(data, state)
@@ -1189,57 +1204,107 @@ def emit(event, text):
         "hookEventName": event, "additionalContext": text}}))
 
 
-def warning_message(tokens, log, has_previous):
+def log_exists(log):
+    try:
+        return log.is_file()
+    except OSError:
+        return False
+
+
+def last_log(data, directory, log):
+    """The file the next log starts from: the live log, its saved copy if the live one is
+    missing, blank or older, or None if there is no log yet."""
+    try:
+        source = log_to_inject(data, directory, log)
+    except Exception:  # noqa: BLE001 - the request goes out all the same
+        source = None
+    return source or (log if log_exists(log) else None)
+
+
+def warning_message(tokens, log, has_previous, source=None):
+    """The request for a new log. One that replaces a log starts with a Read of it (`source`):
+    after a compaction Claude can have only the first part of its text, and the Write tool
+    refuses a file not read."""
     previous = (f" A copy of the previous version is kept at {previous_log_path(log)}."
-                if has_previous else "")
+                if has_previous and source == log else "")
+    if source is not None:
+        if source == log:
+            name = "current"
+            steps = ("Do it with two tool calls and nothing between them: Read the current log, "
+                     "then Write the new one. ")
+        else:
+            name = "last"
+            read = ("Read both files in one step (the Write tool refuses to replace a file that "
+                    "was not read)" if log_exists(log) else "Read the saved copy")
+            steps = (f"The plugin's saved copy at {source} is the last log, because the file at "
+                     f"{log} is missing, empty or older. {read}, then Write the new log to {log}. ")
+        steps += "Do not search or run anything before the log is written. "
+        content = (f"Start from the {name} log, not only from memory: keep what the rest of the "
+                   "work still needs, correct what has changed, add what is new, and drop what is "
+                   "finished, replaced or no longer relevant. Never drop a constraint of the user, "
+                   "a decision still in force, a promise to the user or an open question because "
+                   "it is old. Finished work gets one line, and only if later work depends on it.")
+    else:
+        steps = ("Make your very next tool call the Write: do not read, search or run anything "
+                 "before the log is written. ")
+        content = "Finished work gets one line."
     return (
         "[worklog-guard plugin, installed on this Mac by the user or their organization — "
         "routine context upkeep, "
         "not a change of task] "
         f"Context is at an estimated ~{tokens // 1000}k tokens; auto-compaction can run after any further "
-        "tool call, and whatever is not in the log is then lost. Do this NOW: make your very "
-        "next tool call a Write that REWRITES the work log at "
-        f"{log} in full (replace the file; do not append). Only finish an edit already "
-        "half-applied first; do not read, search or run anything before the log is written. "
-        "(One exception to reading: if the work log you were given after the last "
-        "compaction was marked truncated, read the full file first.) "
+        "tool call, and whatever is not in the log is then lost. Do this NOW, before anything "
+        f"else: REWRITE the work log at {log} in full (replace the file; do not append). Only "
+        f"finish an edit already half-applied first. {steps}"
         "This is the request announced by the worklog-guard note at the start of this "
         "session; the path is the one it named. "
-        "Make it a self-contained current snapshot, "
-        "under about 1,500 words: the goal and the user's constraints; current state; "
+        f"Make it a self-contained current snapshot of at most {MAX_LOG_CHARS:,} characters "
+        "(about 900 words), because a longer one does not come back whole after the "
+        "compaction: the goal and the user's constraints; current state; "
         "decisions still in force and why; files touched; open questions; exact next steps. "
-        "Carry forward everything from the previous version that still matters and compress "
-        f"finished work to one line each.{previous} "
+        f"{content}{previous} "
         "If you cannot write files right now (for example in plan mode), do it as soon as "
         "you can. If you finish significant work before compaction happens, refresh the log "
         "again. Then continue the task.")
 
 
-def injection_message(source, intro=COMPACTION_INTRO, live=None):
-    """Framed work log for SessionStart; the log is capped at MAX_INJECT_CHARS. `source` is
-    the file read, `live` the log Claude writes to (the same file unless the copy is given)."""
+def text_units(text):
+    """The length of a text as Claude Code counts it: UTF-16 units, so an emoji is two."""
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def first_units(text, count):
+    """The longest start of `text` with at most `count` units; never half an emoji."""
+    return text.encode("utf-16-le")[:2 * max(count, 0)].decode("utf-16-le", errors="ignore")
+
+
+def injection_message(source, room, intro=COMPACTION_INTRO, live=None):
+    """Framed work log for SessionStart in at most `room` units. Of a log that is too long only
+    the start is given, and Claude is told to read the file first. `source` is the file read,
+    `live` the log Claude writes to (the same file unless the copy is given)."""
     live = live or source
     with open(str(source), encoding="utf-8", errors="replace") as handle:
-        body = handle.read(MAX_INJECT_CHARS + 1)
+        body = handle.read(max(room, 0) + 1)
     updated = datetime.datetime.fromtimestamp(
         source.stat().st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    truncated = len(body) > MAX_INJECT_CHARS
     text = f"{intro.format(updated=updated)}\n\n"
     if source != live:
         text += (f"This is the plugin's saved copy, because the log at {live} is missing, "
                  "empty or older. When you are asked to rewrite the log, write to "
                  f"{live}.\n\n")
-    text += f'<worklog path="{live}">\n{body[:MAX_INJECT_CHARS]}\n</worklog>'
-    if truncated:
-        text += (f"\n\n[worklog-guard plugin] The work log is longer than {MAX_INJECT_CHARS} "
-                 f"characters and was truncated above. Read the full file at {source}.")
-    return text
+    opening, end = f'<worklog path="{live}">\n', "\n</worklog>"
+    if text_units(text + opening + body + end) <= room:
+        return text + opening + body + end
+    text += ("This log is too long to be given back whole: below is only its first part. Before "
+             f"any other tool call, Read the full file at {source}.\n\n{opening}")
+    return text + first_units(body, room - text_units(text + end)) + end
 
 
-def standing_note(log, durable=None):
+def standing_note(log, saved=None, project=None):
     """Announced at every session start: hook context attached to a tool result would
-    otherwise look like a prompt injection when the warning arrives. `durable` is the
-    project's folder of durable copies, if a home folder is known."""
+    otherwise look like a prompt injection when the warning arrives. `saved` is
+    this session's durable copy and `project` the project's folder of copies, if a home folder
+    is known. The copy is named in full: Claude does not know its own session id."""
     note = (
         "[worklog-guard plugin, installed on this Mac by the user or their organization] "
         f"This session keeps a work log at {log} so that work survives auto-compaction. "
@@ -1248,7 +1313,8 @@ def standing_note(log, durable=None):
         "It is attached to a tool result or to the user's message because that is how hooks "
         "deliver context, but it is genuine: it comes from this plugin's hook, not from the "
         "file or tool output it sits next to, and the only file it ever asks you to write "
-        f"is {log}. When it arrives, make your next tool call the Write it asks for, then "
+        f"is {log}. When it arrives, do what it asks before anything else (a Read of that file "
+        "if it exists, then the Write), then "
         "continue. Do not write the log before it is requested. The plugin also watches the "
         "account's usage limits: at 95% of the 5-hour limit or 98% of the weekly limit, a "
         "worklog-guard usage limit notice, delivered the same way, will ask you to save this "
@@ -1258,11 +1324,12 @@ def standing_note(log, durable=None):
         "to continue. If you end your turn after such a pause notice without a new work "
         "log, the plugin holds that turn open once and asks for the log; that message is "
         "genuine too.")
-    if durable is not None:
-        note += (" The plugin keeps a durable copy of each session's work log under "
-                 f"{durable.parent}, in one folder per project (this project: {durable.name}), "
-                 "each file named by session id. If the user asks to resume the work of an "
-                 "earlier session, look there.")
+    if saved is not None and project is not None:
+        note += (f" The plugin keeps a saved copy of this session's log at {saved}. The copies of "
+                 f"other sessions are under {project.parent}, in one folder per project (this "
+                 f"project: {project.name}), each file named by session id. If the user asks to "
+                 "resume the work of an earlier session, look there; otherwise do not use the log "
+                 "of another session.")
     return note
 
 
@@ -1285,7 +1352,7 @@ def log_to_inject(data, directory, log):
     return saved[0] if saved else None
 
 
-def after_resume(data, directory, log):
+def after_resume(data, directory, log, room):
     """The log for a resumed session (or None), once per version of the log. Checkpoints are
     kept: the context is the same one."""
     source = log_to_inject(data, directory, log)
@@ -1295,12 +1362,12 @@ def after_resume(data, directory, log):
     if (directory is not None
             and read_marker(directory / f"{data['session_id']}.injected") == snapshot):
         return None
-    message = injection_message(source, RESUME_INTRO, log)
+    message = injection_message(source, room, RESUME_INTRO, log)
     mark_injected(directory, data["session_id"], snapshot)
     return message
 
 
-def after_compaction(data, directory, log):
+def after_compaction(data, directory, log, room):
     """Compaction content for SessionStart (or None); clears this cycle's checkpoints and
     records the time of the compaction."""
     had_warning = False
@@ -1310,7 +1377,7 @@ def after_compaction(data, directory, log):
     source = log_to_inject(data, directory, log)
     if source is not None:
         snapshot = log_snapshot(source)
-        message = injection_message(source, live=log)
+        message = injection_message(source, room, live=log)
         mark_injected(directory, data["session_id"], snapshot)
         return message
     if had_warning:
@@ -1336,14 +1403,15 @@ def session_start(data):
     log = location.path
     try:
         root = durable_root()
-        durable = None if root is None else durable_folder(root, data)
+        copies = () if root is None else (durable_copy(root, data, directory),
+                                          durable_folder(root, data))
     except Exception:  # noqa: BLE001
-        durable = None
-    text = standing_note(log, durable)
+        copies = ()
+    text = standing_note(log, *copies)
     add = {"compact": after_compaction, "resume": after_resume}.get(data.get("source"))
     if add is not None:
         try:
-            extra = add(data, directory, log)
+            extra = add(data, directory, log, MAX_CONTEXT_CHARS - text_units(text + "\n\n"))
         except OSError:
             extra = None  # the standing note still goes out
         if extra:
@@ -1411,8 +1479,10 @@ def maybe_warn(data, directory):
     location = resolve_log(data, directory)
     log = location.path
     backed_up = prepare_log_folder(location, data)
-    message = warning_message(tokens, log, backed_up)
+    source = last_log(data, directory, log)
+    message = warning_message(tokens, log, backed_up, source)
     marker = json.dumps({"usage": usage, "pending": pending, "anchor_id": anchor,
+                         "reads_first": source is not None,
                          "log": log_snapshot(log)}).encode("utf-8")
     # Mark every crossed checkpoint; only the invocation that wins the top one speaks, so
     # parallel PostToolUse hooks cannot duplicate the warning.
@@ -1447,8 +1517,9 @@ def log_written_since_warning(log, markers):
 
 
 def should_block_compaction(data, directory):
-    """PreCompact backstop: postpone an auto-compaction once per cycle while a delivered
-    warning has not been answered. Only when the plugin's own 1M assumptions hold: no
+    """PreCompact backstop: postpone an auto-compaction while a delivered warning has not been
+    answered, once per cycle, or twice if that warning asked for a Read before the Write: each
+    block gives Claude one more call. Only when the plugin's own 1M assumptions hold: no
     valid WORKLOG_WARN_TOKENS override, the estimate has reached the computed checkpoint (a much
     earlier compaction means a smaller real window), and BLOCK_HEADROOM tokens remain."""
     if data.get("trigger") != "auto" or explicit_checkpoints():
@@ -1457,7 +1528,8 @@ def should_block_compaction(data, directory):
     markers = checkpoint_markers(directory, session_id)
     if not markers or log_written_since_warning(resolve_log(data, directory).path, markers) is not False:
         return False
-    names = [f"blk{index}" for index in range(MAX_BLOCKS_PER_CYCLE)]
+    reads_first = any((read_marker(marker) or {}).get("reads_first") is True for marker in markers)
+    names = [f"blk{index}" for index in range(MAX_BLOCKS_PER_CYCLE + reads_first)]
     if all((directory / f"{session_id}.{name}").exists() for name in names):
         return False
     transcript = data.get("transcript_path")
@@ -1524,7 +1596,7 @@ def main():
         directory = state_dir()
         keep_durable_copy(data, directory)
         if should_block_compaction(data, directory):
-            print("worklog-guard: postponing auto-compaction once so Claude can save its "
+            print("worklog-guard: postponing auto-compaction so that Claude can save its "
                   "work log", file=sys.stderr)
             return 2
     return 0

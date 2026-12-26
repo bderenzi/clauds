@@ -154,6 +154,10 @@ async function claimNotice($: EngineInterface, loop: string): Promise<Notice | u
   return { cause: 'limit', text: noticeFor(reached, isSubagent), toast: limitToast(reached), unmark }
 }
 
+/** What a session is asked to save; `STOP_BLOCK` in worklog_guard.py asks for the same. */
+const SAVE_LOG =
+  'If the task is unfinished, save the work log now, before any other work, at the path the worklog-guard note named at the start of this session: Read the file if it exists, then rewrite it in full with one Write, in at most 6,000 characters. If that file is missing or empty, look for the saved copy that the note named for this session; if it exists, Read it too and start from it. Start from the old log, if there is one: keep what the rest of the work still needs, correct what has changed, and drop what is finished, replaced or no longer relevant, but never a constraint of the user, a decision still in force, a promise to the user or an open question. The log holds the goal and the user\'s constraints, current state, decisions in force, files touched, anything still running, and exact next steps.'
+
 /** Subagents need time to stop, so their reports come after the log was written. */
 const LATE_REPORTS =
   'Subagents get their own notice and can need up to 5 minutes to hand back; give them that time, and do not wait for them in this turn. When a report or a background result arrives after you wrote the log, add it to the log before you end that turn, and start no new work because of it.'
@@ -178,7 +182,7 @@ function switchNotice(isSubagent: boolean): string {
     'Finish only an edit that is already half-applied.',
     'Start no new work, subagents or background tasks, and schedule no wakeup.',
     'Stop background commands that you started and that do not need to finish; leave the others running, because the switch waits for them.',
-    'If the task is unfinished, your next tool call is a Write that rewrites the work log at the path the worklog-guard note named at the start of this session: the goal and the user\'s constraints, current state, decisions in force, files touched, anything still running, and exact next steps.',
+    SAVE_LOG,
     'Then end your turn with a short message that says where the work stands.',
     LATE_REPORTS,
     'After the switch, this session is opened again and asked to continue from the log.',
@@ -208,7 +212,7 @@ function noticeFor(reached: readonly Reached[], isSubagent: boolean): string {
     'Every running session is asked to pause now, so that work stops at a clean point instead of being cut off when the limit is hit.',
     'Finish only an edit that is already half-applied.',
     'Start no new work, subagents or background tasks, and schedule no wakeup.',
-    'If the task is unfinished, your next tool call is a Write that rewrites the work log at the path the worklog-guard note named at the start of this session: the goal and the user\'s constraints, current state, decisions in force, files touched, anything still running, and exact next steps.',
+    SAVE_LOG,
     'Then end your turn with a short message to the user that names the limit and its reset time, says where the work stands, and says that they can reply to continue.',
     LATE_REPORTS,
     'If only a short final answer is left, give it and end the turn.',
