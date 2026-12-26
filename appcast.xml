@@ -3,6 +3,114 @@
     <channel>
         <title>Clauds</title>
         <item>
+            <title>2.0.0</title>
+            <pubDate>Sat, 26 Dec 2026 21:45:34 +0200</pubDate>
+            <link>https://github.com/codeFi/clauds</link>
+            <sparkle:version>2.0.0</sparkle:version>
+            <sparkle:shortVersionString>2.0.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[<style>
+  body { line-height: 1.45; }
+  h2 { margin: 0 0 4px; font-size: 22px; }
+  h3 { margin: 26px 0 6px; font-size: 16px; }
+  img { display: block; max-width: 100%; height: auto; margin: 10px 0; border-radius: 12px; }
+  /* All of the film is visible in the small update window, and the heading below it. It grows with the window. */
+  .film { width: auto; max-height: calc(100vh - 58px); margin: 0 auto 14px; }
+  ol, ul { padding-left: 22px; }
+  li { margin: 4px 0; }
+  .lead { margin-top: 0; opacity: .75; }
+  .note { padding: 8px 12px; border-radius: 10px; background: rgba(127, 127, 127, .14); }
+  table { border-collapse: collapse; }
+  td { padding: 4px 14px 4px 0; vertical-align: middle; }
+  td img { margin: 0; border-radius: 0; }
+</style>
+
+<img class="film" src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/film-small.webp" width="640" height="400" alt="A film of the new features: the next account, sessions that save their work before a switch, the work log plugin, automatic switching, and the new menu bar icon">
+
+<h2>Clauds 2.0</h2>
+<p class="lead">Your Code sessions in every account, and automatic switching that saves their work first.</p>
+
+<h3>Install this update</h3>
+<p>Click <b>Install Update</b>. Clauds closes and opens again. Claude stays open, and your Code sessions go on.</p>
+
+<picture>
+  <source srcset="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/panel-dark.png" media="(prefers-color-scheme: dark)">
+  <img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/panel-light.png" width="380" alt="The new panel: the current account on top, the other accounts in a list, and the settings below">
+</picture>
+
+<h3>Your sessions in every account</h3>
+<p>With <b>Share Code sessions</b>, all your accounts in the same organization use the same Code sessions. Start a session with one account, and continue it with the next one. There are no copies.</p>
+<p><b>How to use it:</b> turn on <b>Share Code sessions</b> in the panel. For a new account, sign in first, then choose <b>Share Code Sessions Now</b> in the gear menu one time.</p>
+
+<h3>Automatic switching</h3>
+<p>Near a limit, Clauds can go to the account with room by itself. Your sessions save their work first, and continue after the switch.</p>
+<p><b>How to use it:</b> turn on <b>Share Code sessions</b>, and keep <b>Side by Side</b> off. Then make your choice in the panel, next to <b>Near a limit</b>:</p>
+<ul>
+  <li><b>Always:</b> Clauds switches by itself when your sessions are ready.</li>
+  <li><b>Ask:</b> Clauds asks. You answer <b>Switch Once</b>, <b>Always Switch</b>, or <b>Not Now</b>.</li>
+  <li><b>Off:</b> Clauds does nothing by itself.</li>
+</ul>
+<p>Your setting stays as it was, except if <b>Side by Side</b> and <b>Share Code sessions</b> are both off: then it becomes Off. Ask and Always need <b>Share Code sessions</b>, so that your sessions are there after the switch.</p>
+<p class="note">Use only accounts that are yours. Anthropic's terms do not say if automatic switching is allowed. Choose <b>Off</b> or <b>Ask</b> if you are not sure.</p>
+
+<h3>Pause at: you set the limit</h3>
+<p>Sessions pause at 95% of the 5-hour limit. Do you have long tasks with many helpers? Then give them more time: click the number next to <b>Pause at</b> and choose a lower one, for example 85%. Weekly limits always count from 98%.</p>
+
+<h3>Switches that wait for your work</h3>
+<p>A switch restarts Claude. Until now, that could stop a Code session in the middle of its work. Now Clauds looks at your open sessions first.</p>
+<ol>
+  <li>Click an account. If a session still works, Clauds asks what to do.</li>
+  <li>Choose <b>Save and Switch</b>. The sessions save their work and pause. Background work can need 5 minutes or more to stop.</li>
+  <li>Clauds switches when all of them are ready. After the switch, the sessions continue.</li>
+</ol>
+<p>You can see messages in your sessions that you did not write. They come from the work log plugin: one asks a session to save its work, and one asks it to continue. Work that you stopped yourself does not start again.</p>
+<p>Do not want to wait? <b>Switch Now</b> switches at once. Work that is not saved stops.</p>
+
+<h3>The work log plugin</h3>
+<p>Your sessions can save their work only with <b>worklog-guard</b>, a free plugin for Claude Code. It comes with Clauds. It asks each session to write down its goal, its state, and its next steps:</p>
+<ul>
+  <li><b>Before a switch,</b> so that the session can continue with the next account.</li>
+  <li><b>Near a usage limit.</b> The session then pauses, so that the limit does not cut off its work.</li>
+  <li><b>Before Claude shortens a long conversation,</b> so that the session forgets less.</li>
+</ul>
+<p><b>How to get it</b></p>
+<ol>
+  <li>After this update, Clauds asks if you want it. Or open the gear menu and choose <b>Work Log Plugin&hellip;</b>.</li>
+  <li>Click <b>Install for Me</b>. It works for all your Claude accounts on this Mac.</li>
+  <li>Quit Claude and open it again when it suits you. Then your open sessions use it too.</li>
+</ol>
+<p class="note">Do you manage an organization on claude.ai? Choose <b>For My Organization&hellip;</b> to add the plugin for all members. If your organization has it already, you do not have to install it. The same window tells you if the organization needs a newer version.</p>
+
+<h3>The new panel</h3>
+<p>The account you use now is on top, with its 5-hour limit as a ring. All other accounts have one line each, so you can compare them at a glance.</p>
+<p><b>How to use it</b></p>
+<ul>
+  <li>Click an account in the list to switch to it.</li>
+  <li>Point at an account and click <b>&hellip;</b> to rename it, open its chats, or sign in for live usage. A right click works too.</li>
+  <li>Look at <b>When each week starts again</b> to see which account gets its weekly limit back first.</li>
+</ul>
+
+<h3>Next: the account to use now</h3>
+<p>Clauds names the best account to go to. It has room, and its unused weekly limit would be lost first. Use it in that order, and you get more out of all your accounts.</p>
+<p><b>How to use it:</b> click <b>Switch</b> next to the name. If no other account has room, you see which one is back first, and when.</p>
+
+<h3>New icons</h3>
+<p><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/icon.png" width="96" alt="The new app icon: a cloud, and a star that goes around it"></p>
+<p>Clauds has a new app icon, and its menu bar icon now shows your usage. The star in the menu bar goes around the cloud as your 5-hour limit fills up.</p>
+<table>
+  <tr><td><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/menubar-25.png" width="48" alt=""></td><td>A quarter of the limit is used</td></tr>
+  <tr><td><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/menubar-75.png" width="48" alt=""></td><td>Three quarters are used</td></tr>
+  <tr><td><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/menubar-reached.png" width="48" alt=""></td><td>A limit is reached</td></tr>
+  <tr><td><img src="https://raw.githubusercontent.com/codeFi/clauds/v2.0.0/docs/images/menubar-resting.png" width="48" alt=""></td><td>Usage is not known, or Side by Side is on</td></tr>
+</table>
+<p>During a switch, the star goes around until Claude is open again.</p>
+
+<h3>Your accounts stay as they are</h3>
+<p>You do not have to sign in again. All accounts, sessions, and settings stay.</p>
+]]></description>
+            <enclosure url="https://github.com/codeFi/clauds/releases/download/v2.0.0/Clauds-2.0.0.dmg" length="8672426" type="application/octet-stream" sparkle:edSignature="0X81AmNX9bUcYOuLJi4zz8FMyMo/Ht1J+ay6keVXhVoFixg7SmgvAILyfuFqtJ8cCAGBIYmr3S/ZOAajJBeGAQ=="/>
+        </item>
+        <item>
             <title>1.0.1</title>
             <pubDate>Wed, 25 Nov 2026 02:36:56 +0200</pubDate>
             <link>https://github.com/codeFi/clauds</link>
