@@ -179,6 +179,21 @@ enum Demo {
             return
         }
 
+        // Check picture for a switch that waits: `CS_SWITCH_CHECK=1 Clauds --render-demo <dir>`.
+        if ProcessInfo.processInfo.environment["CS_SWITCH_CHECK"] != nil {
+            let waiting = store(active: client, sideBySide: false, running: [])
+            waiting.applyDemoSwitch(SafeSwitch.Status(stage: .waiting, title: SwitchText.waitingTitle(personal.name),
+                                                      detail: SwitchText.waitingDetail(2)))
+            for dark in [true, false] {
+                if let image = panel(waiting, dark: dark) {
+                    try write(scene(image, caption: nil, pointer: nil, dark: dark, canvas: CGSize(width: 450, height: 660),
+                                    clearBackground: true),
+                              to: dir.appendingPathComponent("switch-check-\(dark ? "dark" : "light").png"))
+                }
+            }
+            return
+        }
+
         // GIF: a short tour.
         let canvas = CGSize(width: 450, height: 630)
         let steps: [(AccountStore, String, CGPoint?, Double)] = [

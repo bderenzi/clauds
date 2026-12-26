@@ -29,6 +29,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         item.button?.target = self
         item.button?.action = #selector(toggle)
         statusItem = item
+        store.startSafeSwitch()
         // Check hook: `Clauds --show-panel` asks the running app to open its panel.
         DistributedNotificationCenter.default().addObserver(
             forName: PanelController.showRequest, object: nil, queue: .main

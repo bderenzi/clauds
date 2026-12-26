@@ -66,15 +66,30 @@ enum AutoSwitch {
     /// The labels come from `LiveUsage.parse`. Every limit that is not the 5-hour one is weekly.
     static func isFiveHour(_ limit: Usage.Limit) -> Bool { limit.label == "5h" }
 
+    /// The limits of an account, from live and new numbers only. Nil: not known.
+    private static func known(_ value: Usage?, now: Date) -> [Usage.Limit]? {
+        // `abs`: after the clock is set back, old numbers have a time in the future.
+        guard let value, value.isLive, value.isComplete,
+              abs(now.timeIntervalSince(value.sampledAt)) < maxAge,
+              !value.limits.isEmpty else { return nil }
+        return value.limits
+    }
+
+    private static func reached(_ limits: [Usage.Limit], now: Date) -> [Usage.Limit] {
+        limits.filter { $0.currentPercent(at: now) >= (isFiveHour($0) ? fiveHourStop : weeklyStop) }
+    }
+
+    /// Whether a limit of the current account is reached. Nil: not known. `decide` gives `stay` for
+    /// both "not reached" and "not known".
+    static func isReached(activeID: UUID?, usage: [UUID: Usage], now: Date) -> Bool? {
+        guard let activeID, let mine = known(usage[activeID], now: now) else { return nil }
+        return !reached(mine, now: now).isEmpty
+    }
+
     /// The decision for now. Uses only live and new numbers.
-    static func decide(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], now: Date) -> Decision {
-        func known(_ id: UUID) -> [Usage.Limit]? {
-            // `abs`: after the clock is set back, old numbers have a time in the future.
-            guard let value = usage[id], value.isLive, value.isComplete,
-                  abs(now.timeIntervalSince(value.sampledAt)) < maxAge,
-                  !value.limits.isEmpty else { return nil }
-            return value.limits
-        }
+    /// `withoutData`: accounts that Claude never opened. They are as if they were not there.
+    static func decide(accounts: [Account], activeID: UUID?, usage: [UUID: Usage], now: Date,
+                       withoutData: Set<UUID> = []) -> Decision {
         func percent(_ limit: Usage.Limit) -> Int { limit.currentPercent(at: now) }
         /// The limits that keep an account from being a target.
         func overEntry(_ limits: [Usage.Limit]) -> [Usage.Limit] {
@@ -86,8 +101,9 @@ enum AutoSwitch {
             return resets.count == blocking.count ? resets.max() : nil
         }
 
-        guard let activeID, accounts.contains(where: { $0.id == activeID }), let mine = known(activeID) else { return .stay }
-        let reached = mine.filter { percent($0) >= (isFiveHour($0) ? fiveHourStop : weeklyStop) }
+        guard let activeID, accounts.contains(where: { $0.id == activeID }),
+              let mine = known(usage[activeID], now: now) else { return .stay }
+        let reached = reached(mine, now: now)
         guard let limit = reached.max(by: { percent($0) < percent($1) }) else { return .stay }
         let mineFreeAt = freeAt(reached)
         if let mineFreeAt, mineFreeAt.timeIntervalSince(now) <= shortWait {
@@ -95,8 +111,8 @@ enum AutoSwitch {
         }
 
         let others = accounts
-            .filter { $0.id != activeID }
-            .compactMap { account in known(account.id).map { (account: account, limits: $0) } }
+            .filter { $0.id != activeID && !withoutData.contains($0.id) }
+            .compactMap { account in known(usage[account.id], now: now).map { (account: account, limits: $0) } }
         let candidates = others
             .filter { overEntry($0.limits).isEmpty }
             .map { (account: $0.account,
@@ -150,10 +166,11 @@ enum AutoSwitch {
             return usage(limits, live: live, age: age)
         }
         /// The values are for A (the current account), B, C, D, E.
-        func run(_ values: [Usage?], accounts: [Account]? = nil) -> Decision {
+        func run(_ values: [Usage?], accounts: [Account]? = nil, withoutData: [Account] = []) -> Decision {
             var byID: [UUID: Usage] = [:]
             for (account, value) in zip(all, values) { byID[account.id] = value }
-            return decide(accounts: accounts ?? all, activeID: a.id, usage: byID, now: now)
+            return decide(accounts: accounts ?? all, activeID: a.id, usage: byID, now: now,
+                          withoutData: Set(withoutData.map(\.id)))
         }
         func goes(_ decision: Decision, _ account: Account) -> Bool {
             if case .switchTo(let proposal) = decision { return proposal.target == account }
@@ -386,6 +403,16 @@ enum AutoSwitch {
         expect("older format, full model limit: not complete", older(7, opus: ["utilization": 94])?.isComplete == false)
         expect("older format: complete", older(7).map { $0.isComplete && $0.limits.map(\.percent) == [5, 7] } == true)
         expect("older format without a percent: not complete", older(NSNull())?.isComplete == false)
+
+        // An account that Claude never opened has no data folder.
+        expect("a target without data is left out", goes(run([full, empty, use(50, 0)], withoutData: [b]), c))
+        expect("the current account needs no saved data", goes(run([full, empty], withoutData: [a]), b))
+        expect("all other accounts without data: as with no other account",
+               run([full, empty, empty], withoutData: [b, c]) == run([full], accounts: [a]))
+        expect("no other account and no reset time: no room also with accounts without data",
+               noRoom(run([use(96, 10, fiveIn: nil), use(0, 0), use(81, 0, fiveIn: 1)], withoutData: [b, c])))
+        expect("an account without data gives no wait time",
+               waits(run([full, use(81, 0, fiveIn: 1), use(81, 0, fiveIn: 2)], withoutData: [b]), 2))
 
         // No accounts.
         expect("the current account is not in the list: stay", run([full, empty], accounts: [b, c]) == .stay)

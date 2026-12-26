@@ -87,6 +87,23 @@ struct ClaudsApp {
         if args.count == 2, args[1] == "--rotation-check" {
             do { try RotationCheck.run(); exit(0) } catch { print("error: \(error)"); exit(1) }
         }
+        // Check: Clauds --safe-switch-check. Runs the safe switch on temporary folders, a fake clock and fakes.
+        if args.count == 2, args[1] == "--safe-switch-check" {
+            Task { @MainActor in
+                let failures = await SafeSwitchCheck.run()
+                failures.forEach { print("FAILED: \($0)") }
+                print(failures.isEmpty ? "ok" : "\(failures.count) failed")
+                exit(failures.isEmpty ? 0 : 1)
+            }
+            // The event loop of the app, so that timers and views work as there. It never returns, so that
+            // this hook can never go on to start the app.
+            NSApplication.shared.run()
+        }
+        // Check: Clauds --sessions. Prints the state of each open Code session. It only reads.
+        if args.count == 2, args[1] == "--sessions" {
+            Self.printSessions()
+            exit(0)
+        }
         // Check: Clauds --auto-switch-check. Tests the auto-switch decision with fake numbers.
         if args.count == 2, args[1] == "--auto-switch-check" {
             let failures = AutoSwitch.selfCheck()
@@ -95,6 +112,27 @@ struct ClaudsApp {
             exit(failures.isEmpty ? 0 : 1)
         }
         Self.quitIfAlreadyRunning()
+    }
+
+    /// The state and the first 8 characters of the id of each open session, and the counts.
+    private static func printSessions() {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // No AccountStore here: it moves folders.
+        let dataDirs = ["Claude", "\(Migration.folderName)/Profiles", "\(Migration.oldFolderName)/Profiles"]
+            .map { appSupport.appendingPathComponent($0, isDirectory: true) }
+        let reader = SessionWatch.Reader(
+            claudeHome: fm.homeDirectoryForCurrentUser.appendingPathComponent(".claude", isDirectory: true),
+            dataDirs: dataDirs)
+        guard let sessions = reader.read() else {
+            print("unknown: the session folder or the process list cannot be read")
+            return
+        }
+        for session in sessions {
+            print("\(session.sessionId.map { String($0.prefix(8)) } ?? "--------") \(session.notReady?.word ?? "ready")")
+        }
+        let ready = sessions.filter { $0.notReady == nil }.count
+        print("open: \(sessions.count)  ready: \(ready)  not ready: \(sessions.count - ready)")
     }
 
     /// Build check: Clauds --render-panel <png>. Draws the panel with the real accounts.
@@ -146,6 +184,11 @@ struct MenuContent: View {
                 }
                 .buttonStyle(.plain)
             }
+            if let status = store.switchStatus, status.stage == .waiting {
+                Notice(icon: "hourglass", tint: .blue, title: status.title, detail: status.detail,
+                       actions: [("Switch Now", { store.switchWithoutWaiting() }),
+                                 ("Cancel", { store.cancelSwitch() })])
+            }
             if let note = store.autoSwitchNote {
                 Notice(icon: "arrow.triangle.2.circlepath", tint: .blue, title: note.title, detail: note.detail)
             }
@@ -156,6 +199,10 @@ struct MenuContent: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Save Current Claude Login as Account…") { adoptCurrent() }
             } else {
+                if store.activeID == nil {
+                    Button("Save Current Claude Login as Account…") { adoptCurrent() }
+                        .disabled(store.isMoving)
+                }
                 let primary = store.accounts.filter { isPrimary($0) }
                 let others = store.accounts.filter { !isPrimary($0) }
                 if !primary.isEmpty {
@@ -179,7 +226,7 @@ struct MenuContent: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .font(.system(size: 12))
-                .disabled(store.isSwitching)
+                .disabled(store.isMoving)
                 .padding(.horizontal, 4)
                 .padding(.top, 4)
             }
@@ -192,11 +239,11 @@ struct MenuContent: View {
                         .buttonStyle(.borderless)
                 }
                 Spacer()
-                if store.isSwitching { ProgressView().controlSize(.small) }
+                if store.isMoving { ProgressView().controlSize(.small) }
                 Menu {
                     if store.sessionsAreShared {
                         Button("Share Code Sessions Now (Restarts Claude)") { syncSessions() }
-                            .disabled(store.isSwitching)
+                            .disabled(store.isMoving)
                     }
                     Toggle("Start at Login", isOn: Binding(
                         get: { startsAtLogin },
@@ -208,7 +255,7 @@ struct MenuContent: View {
                         get: { store.autoSwitch }, set: { setAutoSwitch($0) })) {
                         ForEach(AutoSwitch.Mode.allCases) { Text($0.title).tag($0) }
                     }
-                    .disabled(store.sideBySide || store.accounts.count < 2)
+                    .disabled(store.sideBySide || store.accounts.count < 2 || store.isMoving)
                     if updates.isAvailable {
                         Button("Check for Updates…") { updates.checkNow() }
                         Toggle("Check for Updates Automatically", isOn: $updates.checksAutomatically)
@@ -218,9 +265,11 @@ struct MenuContent: View {
                         NSWorkspace.shared.activateFileViewerSelecting([store.profilesDir])
                     }
                     Button("Open Claude") { store.openClaude() }
+                        .disabled(store.isMoving)
                     Divider()
                     Button("About Clauds") { About.show() }
-                    Button("Quit Clauds") { NSApp.terminate(nil) }
+                    // From the run loop: a delayed quit from the main queue would stop the switch that it waits for.
+                    Button("Quit Clauds") { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -254,7 +303,8 @@ struct MenuContent: View {
                 needsSignIn: store.liveState[account.id] == .needsSignIn,
                 isLoading: store.loadingIDs.contains(account.id),
                 failure: store.liveState[account.id]?.failureText,
-                disabled: store.isSwitching,
+                // One switch at a time.
+                disabled: store.isSwitching || store.switchStatus != nil,
                 onSelect: { store.sideBySide ? show(account) : switchTo(account) }
             ) {
                 if let state = store.liveState[account.id], state != .ok {
@@ -273,7 +323,7 @@ struct MenuContent: View {
                 Button("Move Down") { store.move(account, by: 1) }
                 Divider()
                 Button("Remove…") { remove(account) }
-                    .disabled(account.id == store.activeID)
+                    .disabled(account.id == store.activeID || store.isMoving)
             }
         }
     }
@@ -339,9 +389,7 @@ struct MenuContent: View {
     }
 
     private func show(_ account: Account) {
-        Task {
-            do { try await store.showSideBySide(account) } catch { Prompt.error(error) }
-        }
+        Prompt.attempt { try await store.showSideBySide(account) }
     }
 
     private func setSideBySide(_ on: Bool) {
@@ -357,9 +405,7 @@ struct MenuContent: View {
                 button: "Restart Claude")
             else { return }
         }
-        Task {
-            do { try await store.setSideBySide(on) } catch { Prompt.error(error) }
-        }
+        Prompt.attempt { try await store.setSideBySide(on) }
     }
 
     private func setShareSessions(_ on: Bool) {
@@ -371,34 +417,14 @@ struct MenuContent: View {
                 button: "Share Anyway",
                 warning: true)
             else { return }
-            Task {
-                do { try await store.setShareSessions(true) } catch { Prompt.error(error) }
-            }
+            Prompt.attempt { try await store.setShareSessions(true) }
             return
         }
-        if store.isClaudeRunning {
-            guard Prompt.confirm(
-                title: on ? "Share Code sessions?" : "Stop sharing Code sessions?",
-                message: on
-                    ? "Claude quits and opens again. Then every account uses the same Code sessions. For each session, the newer version is kept."
-                    : "Claude quits and opens again. Then each account has its own separate copy of the Code sessions.",
-                button: "Restart Claude")
-            else { return }
-        }
-        Task {
-            do { try await store.setShareSessions(on) } catch { Prompt.error(error) }
-        }
+        store.selectShareSessions(on) { Prompt.confirm($0) }
     }
 
     private func setAutoSwitch(_ mode: AutoSwitch.Mode) {
-        if mode == .auto {
-            guard Prompt.confirm(
-                title: "Switch automatically?",
-                message: "When the current account reaches \(AutoSwitch.fiveHourStop)% of its 5-hour limit or \(AutoSwitch.weeklyStop)% of a weekly limit, Clauds goes to an account that has room. To pick one, it looks at how much of each weekly limit is left and how soon that limit resets, so that less of it is lost. It does not ask. Claude quits and opens again, and running Claude Code sessions in the app stop.\n\nUse \"Ask Me First\" if you want to decide each time.",
-                button: "Switch Automatically")
-            else { return }
-        }
-        store.setAutoSwitch(mode)
+        store.selectAutoSwitch(mode) { Prompt.confirm($0) }
     }
 
     private func syncSessions() {
@@ -409,9 +435,7 @@ struct MenuContent: View {
                 button: "Restart Claude")
             else { return }
         }
-        Task {
-            do { try await store.syncSessionsNow() } catch { Prompt.error(error) }
-        }
+        Prompt.attempt { try await store.syncSessionsNow() }
     }
 
     private func switchTo(_ account: Account) {
@@ -419,20 +443,7 @@ struct MenuContent: View {
             store.openClaude()
             return
         }
-        if store.isClaudeRunning {
-            guard Prompt.confirm(
-                title: "Switch to \(account.name)?",
-                message: "Claude quits and opens again with this account. Running Claude Code sessions in the app stop.",
-                button: "Switch")
-            else { return }
-        }
-        Task {
-            do {
-                try await store.switchTo(account)
-            } catch {
-                Prompt.error(error)
-            }
-        }
+        store.switchByHand(to: account)
     }
 }
 
@@ -455,6 +466,11 @@ enum Prompt {
         return value.isEmpty ? nil : value
     }
 
+    /// The first button of `question` is the yes.
+    static func confirm(_ question: SwitchQuestion) -> Bool {
+        confirm(title: question.title, message: question.message, button: question.buttons[0].title)
+    }
+
     /// `warning`: red warning style, and Return does not start the action (Cancel is the default button).
     static func confirm(title: String, message: String, button: String, warning: Bool = false) -> Bool {
         NSApp.activate(ignoringOtherApps: true)
@@ -473,6 +489,21 @@ enum Prompt {
         alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Runs from the run loop, not from the main queue: a window that waits for its answer there does not
+    /// stop the looks of a switch.
+    static func later(_ work: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { work() } }
+    }
+
+    /// Runs work that can fail in a Task, and shows its error.
+    @discardableResult
+    static func attempt(_ work: @escaping @MainActor () async throws -> Void,
+                        show: @escaping @MainActor (Error) -> Void = { Prompt.error($0) }) -> Task<Void, Never> {
+        Task {
+            do { try await work() } catch { later { show(error) } }
+        }
     }
 
     static func error(_ error: Error) {
@@ -566,6 +597,9 @@ enum About {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController?
+    /// The checks give their own store: a panel loads the real accounts.
+    var checkStore: AccountStore?
+    var store: AccountStore? { checkStore ?? panel?.store }
 
     /// The app shows no menu bar of its own, but the shortcuts come from this menu:
     /// copy and paste in the sign-in and chat windows, and Close Window.
@@ -596,6 +630,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // A second start of the app (for example a double-click in Applications) opens no window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { false }
+
+    /// Work on the data folders finishes first, also before an update: else Claude can stay closed, or its
+    /// data folders can stay half moved.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let store else { return .terminateNow }
+            return Self.terminateReply(store) { sender.reply(toApplicationShouldTerminate: true) }
+        }
+    }
+
+    /// `reply` runs when the folder work is done, at the latest after `atMost` seconds.
+    @MainActor static func terminateReply(_ store: AccountStore, atMost: TimeInterval = 2 * 60,
+                                          reply: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
+        guard store.isMoving || store.isTidying else { return .terminateNow }
+        let clock = SuspendingClock()   // time awake: a change of the clock of the Mac and sleep do not count
+        let end = clock.now.advanced(by: .seconds(atMost))
+        // A timer, so that the time limit holds also when the main queue waits.
+        let timer = Timer(timeInterval: 0.2, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard !(store.isMoving || store.isTidying) || clock.now >= end else { return }
+                timer.invalidate()
+                reply()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return .terminateLater
+    }
+
+    /// No request of Clauds stays behind.
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { store?.cancelSwitch() }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {

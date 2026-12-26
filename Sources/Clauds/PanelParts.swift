@@ -185,6 +185,8 @@ struct Notice: View {
     let tint: Color
     let title: String
     let detail: String
+    /// Small buttons below the text.
+    var actions: [(title: String, run: () -> Void)] = []
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
@@ -199,6 +201,13 @@ struct Notice: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !actions.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(actions, id: \.title) { action in Button(action.title, action: action.run) }
+                    }
+                    .controlSize(.small)
+                    .padding(.top, 3)
+                }
             }
             Spacer(minLength: 0)
         }
