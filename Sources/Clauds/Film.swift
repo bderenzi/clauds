@@ -193,13 +193,18 @@ enum Film {
             let leave = ease(part(t, to - 0.4, to))
             for (i, line) in lines.enumerated() {
                 let k = out(part(t, from + 0.1 * Double(i), from + 0.1 * Double(i) + 0.75))
+                // In steps: the compiler of Xcode 16 gives up on one long expression.
+                let place: Double = 236 + 70 * Double(i)
+                let move: Double = 34 * (1 - k) - 22 * leave
                 faded(k * (1 - leave)) {
-                    text(line, 62, .bold, at: CGPoint(x: 72, y: 236 + 70 * Double(i) + 34 * (1 - k) - 22 * leave), width: 540, rounded: true)
+                    text(line, 62, .bold, at: CGPoint(x: 72, y: place + move), width: 540, rounded: true)
                 }
             }
             let k = out(part(t, from + 0.3, from + 1.1))
+            let place: Double = 236 + 70 * Double(lines.count) + 22
+            let move: Double = 26 * (1 - k) - 16 * leave
             faded(k * (1 - leave)) {
-                text(sub, 24, .regular, at: CGPoint(x: 74, y: 236 + 70 * Double(lines.count) + 22 + 26 * (1 - k) - 16 * leave),
+                text(sub, 24, .regular, at: CGPoint(x: 74, y: place + move),
                      width: 410, color: NSColor(white: 1, alpha: 0.72), lines: 1.18)
             }
         }

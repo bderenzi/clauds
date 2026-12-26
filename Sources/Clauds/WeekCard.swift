@@ -14,7 +14,9 @@ struct WeekCard: View {
 
     @Environment(\.panelTheme) private var theme
 
-    private var placed: [(info: AccountInfo, date: Date)] {
+    private typealias Entry = (info: AccountInfo, date: Date)
+
+    private var placed: [Entry] {
         resets.compactMap { reset in infos.first { $0.id == reset.id }.map { ($0, reset.date) } }
             .sorted { $0.date < $1.date }
     }
@@ -25,7 +27,6 @@ struct WeekCard: View {
         let marks = PanelFacts.weekMarks(entries.map { PanelFacts.weekPosition($0.date, now: now, days: days) },
                                          width: Self.lineWidth, size: Self.badge, gap: 4)
         let rows = 1 + (marks.map(\.row).max() ?? 0)
-        let dayWidth = Self.lineWidth / CGFloat(days)
         VStack(alignment: .leading, spacing: 9) {
             Text("When each week starts again")
                 .font(.system(size: 12, weight: .semibold))
@@ -35,21 +36,10 @@ struct WeekCard: View {
                     .frame(width: Self.lineWidth, height: 3)
                     .offset(y: Self.badge / 2)
                 ForEach(0..<days, id: \.self) { day in
-                    Text(dayName(day))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(theme.dim.color)
-                        .lineLimit(1)
-                        .frame(width: dayWidth)
-                        .offset(x: CGFloat(day) * dayWidth, y: CGFloat(rows) * Self.rowHeight + 1)
+                    dayLabel(day, of: days, below: rows)
                 }
                 ForEach(Array(zip(entries, marks)), id: \.0.info.id) { entry, mark in
-                    Badge(label: entry.info.badge, tint: entry.info.tint, size: Self.badge)
-                        // A ring of the background, so that a badge stands clear of the line.
-                        .overlay(RoundedRectangle(cornerRadius: 6.4, style: .continuous)
-                            .stroke(theme.background.color, lineWidth: 2.5)
-                            .padding(-1.2))
-                        .help(spoken(entry.info, entry.date))
-                        .offset(x: mark.x - Self.badge / 2, y: 1.5 + CGFloat(mark.row) * Self.rowHeight)
+                    badge(entry, x: mark.x, row: mark.row)
                 }
             }
             .frame(width: Self.lineWidth, height: CGFloat(rows) * Self.rowHeight + 15, alignment: .topLeading)
@@ -61,6 +51,28 @@ struct WeekCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((["When each week starts again"] + entries.map { spoken($0.info, $0.date) })
             .joined(separator: ". "))
+    }
+
+    // The parts of the line have their own functions: the compiler of Xcode 16 gives up on one long body.
+
+    private func dayLabel(_ day: Int, of days: Int, below rows: Int) -> some View {
+        let width = Self.lineWidth / CGFloat(days)
+        return Text(dayName(day))
+            .font(.system(size: 10.5))
+            .foregroundStyle(theme.dim.color)
+            .lineLimit(1)
+            .frame(width: width)
+            .offset(x: CGFloat(day) * width, y: CGFloat(rows) * Self.rowHeight + 1)
+    }
+
+    private func badge(_ entry: Entry, x: CGFloat, row: Int) -> some View {
+        Badge(label: entry.info.badge, tint: entry.info.tint, size: Self.badge)
+            // A ring of the background, so that a badge stands clear of the line.
+            .overlay(RoundedRectangle(cornerRadius: 6.4, style: .continuous)
+                .stroke(theme.background.color, lineWidth: 2.5)
+                .padding(-1.2))
+            .help(spoken(entry.info, entry.date))
+            .offset(x: x - Self.badge / 2, y: 1.5 + CGFloat(row) * Self.rowHeight)
     }
 
     private func spoken(_ info: AccountInfo, _ date: Date) -> String {
