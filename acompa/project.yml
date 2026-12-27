@@ -35,6 +35,18 @@ targets:
         buildPhase: resources
       - path: ../build/icons/AppIcon.icns
         buildPhase: resources
+    # The worklog-guard plugin, packed by acompa-release.sh (build/plugin), as in build.sh: the app looks for
+    # Resources/plugin (PluginOffer.swift) and Resources/worklog-guard-<version>.zip. A copy step (it runs before
+    # signing), because XcodeGen writes a wrong path for a folder reference when the project is in build/acompa.
+    postBuildScripts:
+      - name: Copy the worklog-guard plugin
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          from="$SRCROOT/../plugin"; to="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          rm -rf "$to/plugin" "$to"/worklog-guard-*.zip
+          ditto "$from/plugin" "$to/plugin"
+          cp "$from"/worklog-guard-*.zip "$to/"
     dependencies:
       - package: Sparkle
     settings:

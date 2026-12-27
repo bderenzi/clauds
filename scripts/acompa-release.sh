@@ -9,8 +9,10 @@
 #   scripts/acompa-release.sh --install    -> also replaces /Applications/Clauds Local.app (refuses while it
 #                                             runs; never launches it)
 #
-# Upstream's build.sh is not used: it signs ad hoc. This script renders the icons the way build.sh does, generates
-# an Xcode project from acompa/project.yml (XcodeGen) and lets Xcode archive, sign and notarize it.
+# Upstream's build.sh is not used: it signs ad hoc. This script does the same steps as build.sh (icons, the
+# worklog-guard plugin in Resources), generates an Xcode project from acompa/project.yml (XcodeGen) and lets Xcode
+# archive, sign and notarize it. When upstream changes build.sh, this script stops (UPSTREAM_BUILD_SH): bring the
+# change over here and in acompa/project.yml first, so that no part of a new version is left out silently.
 # It never touches the Claude desktop app or any Claude/Clauds data folder.
 #
 # Updates: other Macs update themselves with Sparkle from https://apps.sawfish-sun.ts.net/clauds/appcast.xml.
@@ -31,6 +33,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build/acompa"
 ICONS="$ROOT/build/icons"
+PLUGIN="$ROOT/build/plugin"   # what goes into Resources: plugin/ (a marketplace folder) and worklog-guard-<version>.zip
+# git blob of the upstream build.sh that this script mirrors: git rev-parse <upstream tag>:build.sh  (v2.0.0)
+UPSTREAM_BUILD_SH="b70925dfcaa1dc677f1d2cb8ef953c5ef67659d2"
 TEAM_ID="HUYCRD9366"
 PRODUCT="Clauds Local"
 BUNDLE_ID="com.acompahealth.clauds"
@@ -64,6 +69,11 @@ command -v xcodegen >/dev/null || fail "xcodegen is not installed (brew install 
 grep -q "PRODUCT_BUNDLE_IDENTIFIER: $BUNDLE_ID" "$SPEC" || fail "$SPEC does not set $BUNDLE_ID (wrong branch? use 'acompa')"
 grep -q "SUPublicEDKey: $PUBLIC_ED_KEY" "$SPEC" || fail "$SPEC does not ship our Sparkle key"
 grep -q "<string>$TEAM_ID</string>" "$OPTIONS" || fail "$OPTIONS does not name team $TEAM_ID"
+UPSTREAM_TAG="$(git -C "$ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' HEAD)" || fail "no upstream tag under HEAD"
+[ "$(git -C "$ROOT" rev-parse "$UPSTREAM_TAG:build.sh")" = "$UPSTREAM_BUILD_SH" ] \
+    || fail "upstream changed build.sh in $UPSTREAM_TAG: bring the change into scripts/acompa-release.sh and acompa/project.yml, then update UPSTREAM_BUILD_SH"
+sparkle="$(jq -r '.pins[] | select(.identity == "sparkle") | .state.version' "$ROOT/Package.resolved")"
+grep -q "exactVersion: \"$sparkle\"" "$SPEC" || fail "$SPEC does not use upstream's Sparkle $sparkle"
 if [ "$PUBLISH" = 1 ]; then
     [ -x "$SPARKLE_BIN/sign_update" ] || fail "no Sparkle sign_update in $SPARKLE_BIN"
     [ "$("$SPARKLE_BIN/generate_keys" --account "$SPARKLE_ACCOUNT" -p 2>/dev/null)" = "$PUBLIC_ED_KEY" ] \
@@ -83,10 +93,26 @@ rm -rf "$ICONS"
 iconutil -c icns "$ICONS/AppIcon.iconset" -o "$ICONS/AppIcon.icns"
 mkdir -p "$ICONS/AppIcon.icon/Assets" "$ICONS/compiled"
 cp "$ROOT/Resources/AppIcon.icon/icon.json" "$ICONS/AppIcon.icon/icon.json"
-cp "$ICONS/glyph.png" "$ICONS/AppIcon.icon/Assets/glyph.png"
+layers="$(jq -r '.groups[].layers[]."image-name"' "$ICONS/AppIcon.icon/icon.json" | sort -u)"
+[ -n "$layers" ] || fail "icon.json names no layers"
+for layer in $layers; do
+    cp "$ICONS/$layer" "$ICONS/AppIcon.icon/Assets/$layer" || fail "the app did not render the icon layer $layer"
+done
 xcrun actool "$ICONS/AppIcon.icon" --compile "$ICONS/compiled" --app-icon AppIcon --platform macosx \
     --minimum-deployment-target 14.0 --output-partial-info-plist "$ICONS/compiled/partial.plist" >/dev/null
 [ -f "$ICONS/compiled/Assets.car" ] || fail "actool made no Assets.car"
+
+# The worklog-guard plugin, the way build.sh packs it: the zip, and a marketplace folder with the files of the zip.
+# The short PATH leaves out the claude program, which build_zip.sh would run when it finds it.
+log "Packing the worklog-guard plugin"
+rm -rf "$PLUGIN"
+PATH=/usr/bin:/bin "$ROOT/plugin/build_zip.sh" "$PLUGIN"
+PLUGIN_VERSION="$(plutil -extract version raw -o - "$ROOT/plugin/worklog-guard/.claude-plugin/plugin.json")"
+PLUGIN_ZIP="worklog-guard-$PLUGIN_VERSION.zip"
+[ -f "$PLUGIN/$PLUGIN_ZIP" ] || fail "build_zip.sh made no $PLUGIN_ZIP"
+mkdir -p "$PLUGIN/plugin/.claude-plugin" "$PLUGIN/plugin/plugin/worklog-guard"
+cp "$ROOT/.claude-plugin/marketplace.json" "$PLUGIN/plugin/.claude-plugin/"
+unzip -q "$PLUGIN/$PLUGIN_ZIP" -d "$PLUGIN/plugin/plugin/worklog-guard"
 
 # 2. Archive -------------------------------------------------------------------------------------------------------
 log "Generating the Xcode project and archiving $VERSION ($BUILD_NUMBER)"
@@ -135,6 +161,11 @@ grep -q '^Authority=Developer ID Application:' <<<"$info" || fail "app is not si
 [ "$(plist SUFeedURL)" = "$FEED_URL" ] || fail "SUFeedURL is '$(plist SUFeedURL)', not $FEED_URL"
 [ "$(plist SUPublicEDKey)" = "$PUBLIC_ED_KEY" ] || fail "SUPublicEDKey is '$(plist SUPublicEDKey)', not ours"
 [ -d "$APP/Contents/Frameworks/Sparkle.framework" ] || fail "Sparkle.framework is not embedded"
+# Everything that build.sh puts into Resources is there, unchanged (hidden folders and file modes too).
+for f in Assets.car AppIcon.icns; do [ -s "$APP/Contents/Resources/$f" ] || fail "the app has no $f"; done
+diff -r "$PLUGIN/plugin" "$APP/Contents/Resources/plugin" || fail "the plugin folder in the app is not complete"
+cmp "$PLUGIN/$PLUGIN_ZIP" "$APP/Contents/Resources/$PLUGIN_ZIP" || fail "the app has no $PLUGIN_ZIP"
+[ -x "$APP/Contents/Resources/plugin/plugin/worklog-guard/hooks/run.sh" ] || fail "the plugin's run.sh is not executable"
 xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=2 "$APP"
 
@@ -163,7 +194,7 @@ if [ "$PUBLISH" = 1 ]; then
     len="$(stat -f %z "$ZIP")"
     minos="$(plist LSMinimumSystemVersion)"
     sha="$(git -C "$ROOT" rev-parse --short HEAD)"
-    base="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || echo unknown)"
+    base="$UPSTREAM_TAG"
     mkdir -p "$APPS_DIR"
     # Zip first, appcast last: a Mac never sees an appcast whose zip is missing.
     cp "$ZIP" "$APPS_DIR/.$ZIPNAME.tmp"

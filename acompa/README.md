@@ -11,6 +11,8 @@ bderenzi/clauds = upstream release tag + the `Acompa build:` commits. Bundle id
 - Daily job: `jiko/clauds-update.sh` (studioctl job `clauds-update`, 04:45), deployed with
   `studioctl deploy ~/src/personal/clauds/jiko --ref acompa`.
 - Do not run upstream's `build.sh`/`release.sh` for releases: they sign ad hoc.
+- `scripts/acompa-release.sh` does the same steps as upstream's `build.sh` (icons, the worklog-guard plugin). It
+  stops when a new upstream release changes `build.sh`: bring the change over, then update `UPSTREAM_BUILD_SH`.
 
 ## Exception
 
